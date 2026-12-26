@@ -11,6 +11,8 @@ temporaryNames:
   GHLabel: GHLabelV2
   GHUser: GHUserV2
   GHOrganization: GHOrganizationV2
+  GHBranch: GHBranchV2
+  GHBranchProtection: GHBranchProtectionV2
   GHCommit: GHCommitV2
   GHIssueType: GHIssueTypeV2
   GHRelease: GHReleaseV2
@@ -861,6 +863,253 @@ types:
       conclusion: { doc: "Gets how the step ended.", returns: "the conclusion", nullWhen: "it has not ended", enum: "GHWorkflowConclusion" }
       started_at: { doc: "Gets when the step started.", returns: "the time", nullWhen: "it has not started" }
       completed_at: { doc: "Gets when the step ended.", returns: "the time", nullWhen: "it has not ended" }
+  GHTimelineItem:
+    doc: "Something that happened on an issue or a pull request. GitHub puts many kinds of item in one list. Use {@code instanceof} to find out which one this is. Only the kind is in all of them, and an item has no address. So it equals only itself."
+    schemas: [timeline-issue-events]
+    record: TimelineItemRecord
+    recordDoc: "What every item of a timeline has."
+    reference: GHReference
+    address: "null"
+    subtypes:
+      property: event
+      other: GHTimelineEvent
+      types:
+        GHTimelineAssignment: [assigned, unassigned]
+        GHTimelineComment: [commented]
+        GHTimelineCommit: [committed]
+        GHTimelineCrossReference: [cross-referenced]
+        GHTimelineItem: [commit-commented, line-commented]
+        GHTimelineLabelChange: [labeled, unlabeled]
+        GHTimelineMilestoneChange: [milestoned, demilestoned]
+        GHTimelineRename: [renamed]
+        GHTimelineReview: [reviewed]
+        GHTimelineReviewRequest: [review_requested, review_request_removed]
+        GHTimelineStateChange: [closed, reopened]
+    fields:
+      event: { doc: "Gets the kind, in GitHub's spelling, for example {@code labeled}. It is no enum, because GitHub has kinds that it does not document.", returns: "the kind" }
+  GHTimelineEvent:
+    doc: "An event with someone who caused it. An event that this version of the library does not know has this type, so later versions can return a subclass."
+    schemas: [state-change-issue-event, labeled-issue-event]
+    record: TimelineEventRecord
+    recordDoc: "What every event has that someone caused."
+    summary: GHTimelineItem
+    fields:
+      id: { doc: "Gets the id.", returns: "the id" }
+      actor: { doc: "Gets who caused it.", returns: "the user", nullWhen: "the account is gone" }
+      created_at: { doc: "Gets when it happened.", returns: "the time" }
+      commit_id: { doc: "Gets the commit that caused it, for example the one that closed the issue.", returns: "the SHA", nullWhen: "no commit did" }
+  GHTimelineAssignment:
+    doc: "Someone assigned the issue to a user, or removed the user."
+    schemas: [timeline-assigned-issue-event, timeline-unassigned-issue-event]
+    record: TimelineAssignmentRecord
+    summary: GHTimelineEvent
+    fields:
+      assignee: { doc: "Gets the user.", returns: "the user" }
+  GHTimelineComment:
+    doc: "Someone wrote a comment."
+    schemas: [timeline-comment-event]
+    record: TimelineCommentRecord
+    summary: GHTimelineItem
+    wraps:
+      comment: { type: GHIssueComment, doc: "Gets the comment, with all its fields and verbs.", returns: "the comment" }
+  GHTimelineCommit:
+    doc: "Someone pushed a commit to the pull request. GitHub sends what Git knows, so there is no account."
+    schemas: [timeline-committed-event]
+    record: TimelineCommitRecord
+    summary: GHTimelineItem
+    fields:
+      sha: { doc: "Gets the SHA.", returns: "the SHA" }
+      message: { doc: "Gets the message.", returns: "the message" }
+      html_url: { doc: "Gets the address of the web page.", returns: "the address", type: URI }
+      author:
+        record: Person
+        recordDoc: "Who did something, and when."
+        fields:
+          name: { name: "getAuthorName", doc: "Gets the author's name in Git.", returns: "the name" }
+          email: { name: "getAuthorEmail", doc: "Gets the author's email address in Git.", returns: "the address" }
+          date: { name: "getAuthoredAt", doc: "Gets when the author wrote it.", returns: "the time" }
+      committer:
+        record: Person
+        recordDoc: "Who did something, and when."
+        fields:
+          name: { name: "getCommitterName", doc: "Gets the committer's name in Git.", returns: "the name" }
+          email: { name: "getCommitterEmail", doc: "Gets the committer's email address in Git.", returns: "the address" }
+          date: { name: "getCommittedAt", doc: "Gets when the committer made it.", returns: "the time" }
+  GHTimelineCrossReference:
+    doc: "Another issue or pull request mentioned this one."
+    schemas: [timeline-cross-referenced-event]
+    record: TimelineCrossReferenceRecord
+    summary: GHTimelineItem
+    fields:
+      actor: { doc: "Gets who mentioned it.", returns: "the user", nullWhen: "the account is gone" }
+      created_at: { doc: "Gets when it happened.", returns: "the time" }
+      source:
+        record: Source
+        recordDoc: "Where the mention is."
+        fields:
+          issue: { name: "getSource", doc: "Gets the issue or the pull request with the mention. It can be in another repository.", returns: "the issue" }
+          type: {}
+  GHTimelineLabelChange:
+    doc: "Someone added or removed a label."
+    schemas: [labeled-issue-event, unlabeled-issue-event]
+    record: TimelineLabelChangeRecord
+    summary: GHTimelineEvent
+    fields:
+      label:
+        record: Label
+        recordDoc: "The label as it was."
+        fields:
+          name: { name: "getLabelName", doc: "Gets the name that the label had then.", returns: "the name" }
+          color: { name: "getLabelColor", doc: "Gets the color that the label had then.", returns: "the color, as six hexadecimal digits" }
+  GHTimelineMilestoneChange:
+    doc: "Someone added the issue to a milestone, or removed it."
+    schemas: [milestoned-issue-event, demilestoned-issue-event]
+    record: TimelineMilestoneChangeRecord
+    summary: GHTimelineEvent
+    fields:
+      milestone:
+        record: Milestone
+        recordDoc: "The milestone as it was."
+        fields:
+          title: { name: "getMilestoneTitle", doc: "Gets the title that the milestone had then.", returns: "the title" }
+  GHTimelineRename:
+    doc: "Someone changed the title."
+    schemas: [renamed-issue-event]
+    record: TimelineRenameRecord
+    summary: GHTimelineEvent
+    fields:
+      rename:
+        record: Rename
+        recordDoc: "Both titles."
+        fields:
+          from: { name: "getOldTitle", doc: "Gets the title before.", returns: "the title" }
+          to: { name: "getNewTitle", doc: "Gets the title after.", returns: "the title" }
+  GHTimelineReview:
+    doc: "Someone reviewed the pull request."
+    schemas: [timeline-reviewed-event]
+    record: TimelineReviewRecord
+    summary: GHTimelineItem
+    fields:
+      id: { doc: "Gets the id of the review.", returns: "the id" }
+      user: { doc: "Gets the reviewer.", returns: "the user", nullWhen: "the account is gone" }
+      author_association: { doc: "Gets how the reviewer relates to the repository.", returns: "the relation", enum: GHCommentAuthorAssociation }
+      body: { doc: "Gets the text, in Markdown.", returns: "the text" }
+      state: { doc: "Gets the result, for example {@code approved}.", returns: "the result" }
+      commit_id: { doc: "Gets the commit that the reviewer saw.", returns: "the SHA" }
+      html_url: { doc: "Gets the address of the web page.", returns: "the address", type: URI }
+      submitted_at: { doc: "Gets when the reviewer sent it.", returns: "the time" }
+  GHTimelineReviewRequest:
+    doc: "Someone asked for a review, or took that back."
+    schemas: [review-requested-issue-event, review-request-removed-issue-event]
+    record: TimelineReviewRequestRecord
+    summary: GHTimelineEvent
+    fields:
+      requested_reviewer: { doc: "Gets the user who should review.", returns: "the user", nullWhen: "it was a team" }
+      requested_team:
+        record: Team
+        recordDoc: "The team that should review."
+        fields:
+          slug: { name: "getRequestedTeamSlug", doc: "Gets the team that should review.", returns: "its name in addresses", nullWhen: "it was a user" }
+  GHTimelineStateChange:
+    doc: "Someone closed or reopened the issue."
+    schemas: [state-change-issue-event]
+    record: TimelineStateChangeRecord
+    summary: GHTimelineEvent
+    fields:
+      state_reason: { doc: "Gets why.", returns: "the reason", nullWhen: "nobody gave one", enum: GHIssueStateReason }
+  GHActors:
+    doc: "Users, teams and apps that can do something."
+    schemas: [branch-restriction-policy, protected-branch-pull-request-review/dismissal_restrictions, protected-branch-pull-request-review/bypass_pull_request_allowances]
+    record: ActorsRecord
+    fields:
+      users: { doc: "Gets the users.", returns: "the users, in a list that cannot change", type: GHUserSummary }
+      teams:
+        record: Team
+        recordDoc: "A team."
+        fields:
+          slug: { name: "getTeamSlugs", doc: "Gets the teams.", returns: "their names in addresses, in a list that cannot change" }
+      apps:
+        record: App
+        recordDoc: "A GitHub App."
+        fields:
+          slug: { name: "getAppSlugs", doc: "Gets the apps.", returns: "their names in addresses, in a list that cannot change" }
+  GHBranch:
+    doc: "A branch. A single read returns more about its commit and its protection: read those instead."
+    schemas: [short-branch, branch-with-protection]
+    record: RepositoryBranchRecord
+    reference: GHBranchReference
+    address: "GHEndpoint.inRepository(root, get({commit}, RepositoryBranchRecord.Commit::url), \"branches\", {name})"
+    fields:
+      name: { doc: "Gets the name.", returns: "the name" }
+      protected: { doc: "Tells whether a rule protects it. That can be a protection of this branch, or a ruleset.", returns: "true if it is protected" }
+      commit:
+        record: Commit
+        recordDoc: "The latest commit."
+        fields:
+          sha: { name: "getCommitSha", doc: "Gets the latest commit.", returns: "the SHA" }
+          url: {}
+  GHBranchProtection:
+    doc: "The protection of a branch."
+    schemas: [branch-protection, protected-branch]
+    record: BranchProtectionRecord
+    reference: GHBranchProtectionReference
+    address: "GHEndpoint.ofRepositoryPath(root, {url})"
+    fields:
+      url: {}
+      required_status_checks: { doc: "Gets the checks that have to pass before a merge.", returns: "the checks", nullWhen: "none are required", type: GHStatusCheckProtection }
+      required_pull_request_reviews: { name: getRequiredReviews, doc: "Gets the rules for reviews.", returns: "the rules", nullWhen: "nobody has to review", type: GHReviewProtection }
+      restrictions: { doc: "Gets who can push.", returns: "the users, teams and apps", nullWhen: "everyone with write access can", type: GHActors }
+      enforce_admins: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: isEnforcedForAdmins, doc: "Tells whether the rules are for administrators too.", returns: "true if they are" } } }
+      required_signatures: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: isSignatureRequired, doc: "Tells whether commits need a signature.", returns: "true if they do" } } }
+      required_linear_history: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: isLinearHistoryRequired, doc: "Tells whether the branch refuses merge commits.", returns: "true if it does" } } }
+      allow_force_pushes: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: canForcePush, doc: "Tells whether force pushes are allowed.", returns: "true if they are" } } }
+      allow_deletions: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: canDeleteBranch, doc: "Tells whether users with write access can delete the branch.", returns: "true if they can" } } }
+      block_creations: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: isCreationBlocked, doc: "Tells whether the restrictions also stop the creation of matching branches.", returns: "true if they do" } } }
+      required_conversation_resolution: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: isConversationResolutionRequired, doc: "Tells whether someone has to resolve all conversations before a merge.", returns: "true if someone has to" } } }
+      lock_branch: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: isLocked, doc: "Tells whether the branch is read-only.", returns: "true if it is" } } }
+      allow_fork_syncing: { record: Switch, recordDoc: "A setting that is on or off.", fields: { enabled: { name: canSyncForks, doc: "Tells whether users can pull changes from upstream while the branch is locked.", returns: "true if they can" } } }
+    actions:
+      toOptions: { doc: "Copies these settings, to change some and send all with {@link #replace}. The copy has only the settings that this version of the library knows. It leaves out the signatures, which {@link #replace} does not touch.", type: GHBranchProtectionOptions, returns: "new options", expression: "GHBranchProtectionCopy.of(data)" }
+  GHReviewProtection:
+    doc: "The rules for reviews on a protected branch."
+    schemas: [protected-branch-pull-request-review]
+    record: ReviewProtectionRecord
+    reference: GHReviewProtectionReference
+    address: "GHEndpoint.ofRepositoryPath(root, {url})"
+    fields:
+      url: {}
+      required_approving_review_count: { doc: "Gets how many approvals a merge needs.", returns: "the count" }
+      dismiss_stale_reviews: { name: isStaleReviewDismissed, doc: "Tells whether a push dismisses the approvals before it.", returns: "true if it does" }
+      require_code_owner_reviews: { name: isCodeOwnerReviewRequired, doc: "Tells whether a code owner has to approve.", returns: "true if one has to" }
+      require_last_push_approval: { name: isLastPushApprovalRequired, doc: "Tells whether someone other than the last pusher has to approve.", returns: "true if someone has to" }
+      dismissal_restrictions: { doc: "Gets who can dismiss reviews.", returns: "the users, teams and apps", nullWhen: "everyone with write access can", type: GHActors }
+      bypass_pull_request_allowances: { name: getBypassAllowances, doc: "Gets who can push without a pull request.", returns: "the users, teams and apps", nullWhen: "nobody can", type: GHActors }
+  GHSignatureProtection:
+    doc: "Whether a protected branch requires signed commits."
+    schemas: [protected-branch-admin-enforced]
+    record: SignatureProtectionRecord
+    reference: GHSignatureProtectionReference
+    address: "GHEndpoint.ofRepositoryPath(root, {url})"
+    fields:
+      url: {}
+      enabled: { doc: "Tells whether commits need a signature.", returns: "true if they do" }
+  GHStatusCheck:
+    doc: "A check that has to pass."
+    schemas: [status-check-policy/checks]
+    record: StatusCheckRecord
+    fields:
+      context: { doc: "Gets the name.", returns: "the name" }
+      app_id: { doc: "Gets the app that has to report it.", returns: "the id", nullWhen: "any app can" }
+  GHStatusCheckProtection:
+    doc: "The checks that have to pass on a protected branch."
+    schemas: [status-check-policy, protected-branch-required-status-check]
+    record: StatusCheckProtectionRecord
+    reference: GHStatusCheckProtectionReference
+    address: "GHEndpoint.ofRepositoryPath(root, {url})"
+    fields:
+      url: {}
+      strict: { doc: "Tells whether the branch has to be up to date before a merge.", returns: "true if it has to" }
+      checks: { doc: "Gets the checks.", returns: "the checks, in a list that cannot change", type: GHStatusCheck }
 
 options:
   GHOrganizationRepositoryQuery:
@@ -1240,6 +1489,50 @@ options:
           LATEST: "Jobs of the latest attempt."
     values:
       filter: { doc: "Selects by attempt.", value: "the attempts", enum: "Filter" }
+  GHActorOptions:
+    doc: "Users, teams and apps. What you leave out is empty."
+    operations: [repos/update-branch-protection]
+    path: [restrictions]
+    values:
+      apps: { doc: "Sets the apps.", param: slugs, value: "their names in addresses" }
+      teams: { doc: "Sets the teams.", param: slugs, value: "their names in addresses" }
+      users: { doc: "Sets the users.", param: logins, value: "their logins" }
+  GHBranchProtectionOptions:
+    doc: "All settings of a protected branch. GitHub turns off what you leave out. To change some settings, start with {@link GHBranchProtection#toOptions()}."
+    operations: [repos/update-branch-protection]
+    values:
+      allow_deletions: { doc: "Sets whether users with write access can delete the branch.", value: "true to allow it" }
+      allow_force_pushes: { doc: "Sets whether force pushes are allowed.", value: "true to allow them" }
+      allow_fork_syncing: { doc: "Sets whether users can pull changes from upstream while the branch is locked.", value: "true to allow it" }
+      block_creations: { doc: "Sets whether the restrictions also stop the creation of matching branches.", value: "true to stop it" }
+      enforce_admins: { doc: "Sets whether the rules are for administrators too.", value: "true to include them" }
+      lock_branch: { doc: "Sets whether the branch is read-only.", value: "true to lock it" }
+      required_conversation_resolution: { doc: "Sets whether someone has to resolve all conversations before a merge.", value: "true to require it" }
+      required_linear_history: { doc: "Sets whether the branch refuses merge commits.", value: "true to refuse them" }
+      required_pull_request_reviews: { name: requiredReviews, doc: "Requires a pull request with reviews.", options: GHReviewProtectionOptions }
+      required_status_checks: { doc: "Requires checks to pass.", options: GHStatusCheckProtectionOptions, defaults: { strict: "false" } }
+      restrictions: { doc: "Restricts who can push. Only repositories of organizations can have this.", options: GHActorOptions, defaults: { teams: "List.of()", users: "List.of()" } }
+  GHBranchQuery:
+    doc: "Filters for branches."
+    operations: [repos/list-branches]
+    values:
+      protected: { name: onlyProtected, doc: "Selects by protection.", param: isProtected, value: "true for protected branches, false for the others" }
+  GHReviewProtectionOptions:
+    doc: "Rules for reviews on a protected branch."
+    operations: [repos/update-pull-request-review-protection]
+    values:
+      bypass_pull_request_allowances: { name: bypassAllowances, doc: "Sets who can push without a pull request.", options: GHActorOptions }
+      dismiss_stale_reviews: { doc: "Sets whether a push dismisses the approvals before it.", value: "true to dismiss them" }
+      dismissal_restrictions: { doc: "Sets who can dismiss reviews. Only repositories of organizations can have this.", options: GHActorOptions }
+      require_code_owner_reviews: { doc: "Sets whether a code owner has to approve.", value: "true to require it" }
+      require_last_push_approval: { doc: "Sets whether someone other than the last pusher has to approve.", value: "true to require it" }
+      required_approving_review_count: { name: requiredApprovals, doc: "Sets how many approvals a merge needs.", param: count, value: "a number from 0 to 6" }
+  GHStatusCheckProtectionOptions:
+    doc: "Checks that have to pass on a protected branch."
+    operations: [repos/update-status-check-protection]
+    values:
+      checks: { name: check, doc: "Adds a check to the ones to send. They replace all checks that the branch had.", append: true, optional: app_id, parts: { context: "the name", "long app_id": "the app that has to report it, or -1 for any. Without it, GitHub takes the app that reported it last." } }
+      strict: { doc: "Sets whether the branch has to be up to date before a merge.", value: "true to require it" }
 
 references:
   GHUserReference:
@@ -1274,6 +1567,8 @@ references:
     delete: repos/delete
     nouns:
       commit: { to: GHCommitReference, doc: "Gets one commit.", key: "String ref", value: "a SHA, a branch or a tag" }
+      branch: { to: GHBranchReference, doc: "Gets one branch.", key: "String name", value: "the name" }
+      branches: { to: GHBranches, doc: "Gets the branches." }
       commits: { to: GHCommits, doc: "Gets the commits." }
       directory: { to: GHDirectory, doc: "Gets a directory of the default branch.", key: "String path", value: "the path from the root of the repository" }
       file: { to: GHFileReference, doc: "Gets one file of the default branch. For another branch, add {@link GHFileReference#at(String)}.", key: "String path", value: "the path from the root of the repository" }
@@ -1322,6 +1617,7 @@ references:
       comments: { to: GHIssueComments, doc: "Gets the comments." }
       issue: { to: GHIssueReference, doc: "Gets this issue without its data.", endpoint: "endpoint()" }
       labels: { to: GHIssueLabels, doc: "Gets the labels, to list or change them." }
+      timeline: { to: GHTimeline, doc: "Gets what happened, in order." }
       pullRequest: { to: GHPullRequestReference, doc: "Gets the pull request with the same number. It exists only if {@link GHIssue#isPullRequest()}.", endpoint: "endpoint().inSameRepository(\"pulls\")" }
     actions:
       close: { doc: "Closes the issue.", set: "state(GHIssueState.CLOSED)" }
@@ -1338,6 +1634,7 @@ references:
       commits: { to: GHPullRequestCommits, doc: "Gets the commits. GitHub returns at most 250." }
       issue: { to: GHIssueReference, doc: "Gets the issue with the same number. GitHub keeps labels, assignees and comments there.", endpoint: "endpoint().inSameRepository(\"issues\")" }
       labels: { to: GHIssueLabels, doc: "Gets the labels, to list or change them.", endpoint: "issue().endpoint().child(\"labels\")" }
+      timeline: { to: GHTimeline, doc: "Gets what happened, in order.", endpoint: "issue().endpoint().child(\"timeline\")" }
     actions:
       close: { doc: "Closes the pull request without merging it.", set: "state(GHIssueState.CLOSED)" }
       merge: { doc: "Merges the pull request.", operation: pulls/merge, options: GHPullRequestMergeOptions, type: GHPullRequestMergeResult, returns: "the result. Call {@link #read()} for the new state." }
@@ -1431,6 +1728,51 @@ references:
     doc: "The address of the log of a job."
     noun: log
     raw: { operation: actions/download-job-logs-for-workflow-run, doc: "Reads the log as plain text in UTF-8." }
+  GHBranchReference:
+    doc: "The address of a branch."
+    noun: branch
+    type: GHBranch
+    read: repos/get-branch
+    nouns:
+      protection: { to: GHBranchProtectionReference, doc: "Gets the protection. It exists only if someone protected this branch, and rulesets are not part of it." }
+    actions:
+      rename: { doc: "Renames the branch.", operation: repos/rename-branch, type: GHBranch, returns: "the branch with its new name", params: { new_name: "the new name" } }
+  GHBranchProtectionReference:
+    doc: "The address of the protection of a branch."
+    noun: protection
+    type: GHBranchProtection
+    read: repos/get-branch-protection
+    delete: repos/delete-branch-protection
+    nouns:
+      requiredReviews: { to: GHReviewProtectionReference, doc: "Gets the rules for reviews, to change them alone." }
+      requiredSignatures: { to: GHSignatureProtectionReference, doc: "Gets the rule for signatures. No other verb changes it." }
+      requiredStatusChecks: { to: GHStatusCheckProtectionReference, doc: "Gets the required checks, to change them alone." }
+    actions:
+      replace: { doc: "Protects the branch with these settings and no others. This turns off every setting that you leave out, except for signatures.", operation: repos/update-branch-protection, options: GHBranchProtectionOptions, type: GHBranchProtection, returns: "the new protection", nulls: [enforce_admins, required_pull_request_reviews, required_status_checks, restrictions] }
+  GHReviewProtectionReference:
+    doc: "The address of the rules for reviews on a protected branch."
+    noun: rules for reviews
+    type: GHReviewProtection
+    read: repos/get-pull-request-review-protection
+    update: repos/update-pull-request-review-protection
+    updateOptions: GHReviewProtectionOptions
+    delete: repos/delete-pull-request-review-protection
+  GHSignatureProtectionReference:
+    doc: "The address of the rule for signatures on a protected branch."
+    noun: rule for signatures
+    type: GHSignatureProtection
+    read: repos/get-commit-signature-protection
+    actions:
+      enable: { doc: "Requires signed commits.", operation: repos/create-commit-signature-protection, type: GHSignatureProtection, returns: "the rule" }
+      disable: { doc: "Stops requiring signed commits.", operation: repos/delete-commit-signature-protection }
+  GHStatusCheckProtectionReference:
+    doc: "The address of the required checks on a protected branch."
+    noun: required checks
+    type: GHStatusCheckProtection
+    read: repos/get-status-checks-protection
+    update: repos/update-status-check-protection
+    updateOptions: GHStatusCheckProtectionOptions
+    delete: repos/remove-status-check-protection
 
 collections:
   GHUserRepositories:
@@ -1534,6 +1876,16 @@ collections:
     list: { operation: actions/list-jobs-for-workflow-run-attempt }
 
 # Why we leave out the rest. A key is a field, or Type.field, and * stands for any text.
+  GHTimeline:
+    doc: "What happened on one issue or pull request."
+    noun: items
+    item: GHTimelineItem
+    list: { operation: issues/list-events-for-timeline, doc: "Lists what happened, in order. The items have different types." }
+  GHBranches:
+    doc: "The branches of one repository."
+    noun: branches
+    item: GHBranch
+    list: { operation: repos/list-branches, options: GHBranchQuery }
 omitted:
   "*_url": "The library builds API addresses. The mapping has the addresses that people use."
   "*url": "The same."
@@ -1580,3 +1932,18 @@ omitted:
   "GHWorkflowRun*.pull_requests": "Later: needs a type for a pull request with only five fields."
   "GHWorkflowRun*.referenced_workflows": "Later."
   GHWorkflowRunQuery.exclude_pull_requests: "The library does not read them."
+  "GHTimelineItem.*": "Only some items have it. Each subtype has its own fields."
+  "GHTimeline*.node_id": "An item is no object that anyone reads again."
+  "GHTimelineComment.actor": "The same as the author of the comment."
+  "GHTimeline*.intent": "Undocumented."
+  "GHTimelineC*.updated_at": "The comment or the source has it."
+  "GHTimelineReview.updated_at": "GitHub sends it for changes of the text only."
+  "GHTimelineReviewRequest.review_requester": "The same as the actor."
+  "GHTimelineReviewRequest.requested_team.*": "Later: needs the team entity."
+  "GHTimelineCommit.parents": "Read the commit for the rest."
+  "GHTimelineCommit.tree": "The same."
+  "GHTimelineCommit.verification": "The same."
+  "GHActors.apps.*": "Later: needs the app entity."
+  "GHActors.teams.*": "Later: needs the team entity."
+  GHBranch.protection: "GitHub sends only a part of it here. Read the protection for the whole."
+  "GHStatusCheckProtection*.contexts": "The old form of the checks."

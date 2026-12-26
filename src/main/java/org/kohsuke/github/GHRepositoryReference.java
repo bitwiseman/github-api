@@ -15,6 +15,26 @@ public class GHRepositoryReference extends GHReference {
     }
 
     /**
+     * Gets one branch. Sends no request.
+     *
+     * @param name
+     *            the name
+     * @return the reference
+     */
+    public GHBranchReference branch(String name) {
+        return new GHBranchReference(root(), endpoint().child("branches", name));
+    }
+
+    /**
+     * Gets the branches. Sends no request.
+     *
+     * @return the branches
+     */
+    public GHBranches branches() {
+        return new GHBranches(endpoint().child("branches"));
+    }
+
+    /**
      * Gets one commit. Sends no request.
      *
      * @param ref

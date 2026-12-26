@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
@@ -43,7 +44,9 @@ public class VerbGeneratorTest {
                 "post": {"operationId": "boxes/weigh", "requestBody": {"content": {"application/json": {"schema": {
                     "required": ["scale_name"], "properties": {"scale_name": {"type": "string"},
                       "detailed": {"type": "boolean"}, "labels": {"type": "object"},
-                      "owner": {"type": "object", "properties": {"name": {}, "email": {}}}}}}}},
+                      "owner": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"},
+                        "email": {"type": "string"}}},
+                      "marks": {"type": "array", "items": {"type": "object"}}}}}}},
                   "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/weight"}}}}}}},
               "/boxes/{id}/lids": {
                 "get": {"operationId": "lids/list", "responses": {"200": {"content": {"application/json": {"schema": {
@@ -66,6 +69,11 @@ public class VerbGeneratorTest {
                 operations: [boxes/weigh]
                 required: [scale_name]
                 values: { OPTION }
+              GHOwnerOptions:
+                doc: "x"
+                operations: [boxes/weigh]
+                path: [owner]
+                values: { name: { doc: "x", value: "x" }, email: { doc: "x", value: "x" } }
               GHBoxCreateOptions: { doc: "x", operations: [boxes/create], required: [name] }
             collections:
               GHBoxes:
@@ -105,6 +113,11 @@ public class VerbGeneratorTest {
                 containsString(message));
     }
 
+    private static void checkOptionFails(String option, String message) {
+        assertThat(assertThrows(IllegalStateException.class, () -> options(option)).getMessage(),
+                containsString(message));
+    }
+
     private static String generate(String read, String params, String file) throws IOException {
         Mapping mapping = Mapping.parse(BASE.replace("OPTION", LABELS)
                 .replace("READ", read)
@@ -118,6 +131,13 @@ public class VerbGeneratorTest {
                 .parse(BASE.replace("OPTION", option).replace("READ", READ).replace("PARAMS }", "name: \"x\" } }"));
         OpenApi openApi = new OpenApi(OpenApi.extract(new ObjectMapper().readTree(DESCRIPTION), mapping));
         return new CodeGenerator(openApi, mapping).generate().get("GHWeighOptions").replaceAll("\\s+", " ");
+    }
+
+    /** GitHub requires some values that it also accepts as null. The library sends those, and the caller need not. */
+    @Test
+    public void actionWithNulls() throws IOException {
+        String weigh = "weigh: { doc: \"x\", operation: boxes/weigh, type: GHWeight, returns: \"x\", nulls: [scale_name] }";
+        assertThat(action(weigh, "GHBoxReference"), containsString("new RequestValues().orNull(\"scale_name\")"));
     }
 
     /** Without a type, an action returns nothing. The answer has to be empty, or the caller would miss it. */
@@ -147,6 +167,17 @@ public class VerbGeneratorTest {
         checkActionFails(weigh + " }", "boxes/weigh requires [scale_name]");
         checkActionFails("lid: { doc: \"x\", operation: lids/put }",
                 "lids/put has path /boxes/{id}/lids/{path}, which is not an action of /boxes/{id}");
+    }
+
+    /** Each call adds one object to a list. */
+    @Test
+    public void appendingOption() throws IOException {
+        String code = options("marks: { name: mark, doc: \"Adds one.\", append: true, optional: app_id, "
+                + "parts: { text: \"t\", \"long app_id\": \"a\" } }");
+        assertThat(code, containsString("mark(String text) { return add(\"marks\", Map.of(\"text\", text)); }"));
+        assertThat(code,
+                containsString("mark(String text, long appId) { return add(\"marks\", Map.of(\"text\", text, "
+                        + "\"app_id\", appId)); }"));
     }
 
     /** Verbs come from operations, and link to GitHub's documentation. */
@@ -229,11 +260,49 @@ public class VerbGeneratorTest {
                 containsString("labels needs texts for key and value"));
     }
 
+    /** An object in the body has options of its own. What GitHub requires in it needs a default. */
+    @Test
+    public void optionsInOptions() throws IOException {
+        String owner = "owner: { doc: \"Sets it.\", options: GHOwnerOptions";
+        assertThat(options(owner + ", defaults: { name: \"\\\"me\\\"\" } }"),
+                containsString("owner(Consumer<GHOwnerOptions> options) { return put(\"owner\", "
+                        + "GHOptions.fill(new GHOwnerOptions(), options).snapshotWith(Map.of(\"name\", \"me\")));"));
+        checkOptionFails(owner + " }", "owner requires [name], so it needs a default for each");
+        checkOptionFails("owner: { doc: \"x\", options: GHNothing }", "the mapping has no options GHNothing");
+        checkOptionFails("labels: { doc: \"x\", options: GHOwnerOptions }",
+                "labels has only [], which does not fit GHOwnerOptions");
+    }
+
     /** Some addresses have only bytes, so there is no object to read. */
     @Test
     public void rawOnly() throws IOException {
         String code = generate(READ, "name: \"x\"", "GHPhoto");
         assertThat(code, containsString("public <T> T readRaw(InputStreamFunction<T> reader)"));
         assertThat(code, not(containsString(" read()")));
+    }
+
+    /** Items of one list can have several types, and the values that nobody listed have one too. */
+    @Test
+    public void subtypes() throws IOException {
+        String yaml = """
+                types:
+                  GHThing:
+                    { doc: "x", schemas: [box], record: ThingRecord, reference: GHReference, address: "null",
+                      subtypes: { property: kind, other: GHPlain, types: { GHPlain: [plain, simple], GHBoth: [both] } } }
+                  GHPlain: { doc: "x", schemas: [box], record: PlainRecord, summary: GHThing }
+                  GHBoth:
+                    { doc: "x", schemas: [box], record: BothRecord, summary: GHPlain,
+                      wraps: { lid: { type: GHThing, doc: "Gets it.", returns: "it" } } }
+                """;
+        Mapping mapping = Mapping.parse(yaml);
+        Map<String, String> files = new CodeGenerator(
+                new OpenApi(OpenApi.extract(new ObjectMapper().readTree(DESCRIPTION), mapping)),
+                mapping).generate();
+        String thing = files.get("GHThing").replaceAll("\\s+", " ");
+        assertThat(thing, containsString("property = \"kind\", visible = true, defaultImpl = GHPlain.class"));
+        assertThat(thing, containsString("@JsonSubTypes.Type(value = GHPlain.class, names = {\"plain\", \"simple\"})"));
+        assertThat(files.get("GHBoth"), containsString("class GHBoth extends GHPlain"));
+        assertThat(files.get("GHBoth"), containsString("return new GHThing(root(), data.lid());"));
+        assertThat(files.get("BothRecord"), containsString("@JsonUnwrapped ThingRecord lid"));
     }
 }

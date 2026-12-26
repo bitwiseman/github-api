@@ -49,7 +49,10 @@ final class CodeGenerator {
             List<Map<String, JsonNode>> schemas = type.schemas().stream().map(openApi::fields).toList();
             if (type.summary() != null) {
                 components.add("@JsonUnwrapped " + type(type.summary()).record() + " summary");
-                check(fieldsOf(type(type.summary())), schemas);
+                check(inheritedFields(type), schemas);
+            }
+            for (Map.Entry<String, Mapping.Field> wrapped : type.wraps().entrySet()) {
+                addWrapped(wrapped.getKey(), wrapped.getValue());
             }
             Map<String, Mapping.Field> fields = fieldsOf(type);
             check(fields, schemas);
@@ -175,6 +178,16 @@ final class CodeGenerator {
             return stored;
         }
 
+        /** Adds an object whose fields are beside the others, and the getter for it. */
+        private void addWrapped(String component, Mapping.Field field) {
+            components.add("@JsonUnwrapped " + type(field.type()).record() + " " + component);
+            String getter = getterName(component, field, "");
+            String result = temporary(field.type());
+            source.put(getter,
+                    javadoc(field.doc(), "@return " + field.returns()) + "public " + result + " " + getter
+                            + "() {\nreturn new " + result + "(root(), " + variable + "." + component + "());\n}\n");
+        }
+
         private void check(Map<String, Mapping.Field> fields, List<Map<String, JsonNode>> schemas) {
             for (int i = 0; i < schemas.size(); i++) {
                 for (String field : fields.keySet()) {
@@ -200,6 +213,24 @@ final class CodeGenerator {
             };
         }
 
+        /** Tells Jackson which class to make for each item of a list. */
+        private String subtypes() {
+            if (type.subtypes() == null) {
+                return "";
+            }
+            String types = type.subtypes()
+                    .types()
+                    .entrySet()
+                    .stream()
+                    .map(entry -> "@JsonSubTypes.Type(value = " + temporary(entry.getKey()) + ".class, names = {"
+                            + entry.getValue().stream().map(v -> "\"" + v + "\"").collect(Collectors.joining(", "))
+                            + "})")
+                    .collect(Collectors.joining(",\n"));
+            return "@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = \""
+                    + type.subtypes().property() + "\", visible = true, defaultImpl = "
+                    + temporary(type.subtypes().other()) + ".class)\n@JsonSubTypes({" + types + "})\n";
+        }
+
         String classSource() {
             String java = temporary(name);
             boolean part = type.isPart();
@@ -211,6 +242,7 @@ final class CodeGenerator {
                     ? ""
                     : " implements " + (type.implemented() == null ? "GHSnapshot" : type.implemented());
             StringBuilder body = new StringBuilder(javadoc(classDoc(name, type.doc())));
+            body.append(subtypes());
             body.append("public class " + java + parent + interfaces + " {\n\n");
             body.append("private final " + type.record() + " " + variable + ";\n");
             if (part && root) {
@@ -262,6 +294,8 @@ final class CodeGenerator {
             List.of("com.fasterxml.jackson.annotation.JacksonInject",
                     "com.fasterxml.jackson.annotation.JsonCreator",
                     "com.fasterxml.jackson.annotation.JsonProperty",
+                    "com.fasterxml.jackson.annotation.JsonSubTypes",
+                    "com.fasterxml.jackson.annotation.JsonTypeInfo",
                     "com.fasterxml.jackson.annotation.JsonUnwrapped",
                     "org.kohsuke.github.function.InputStreamFunction",
                     "org.kohsuke.github.internal.EnumUtils"),
@@ -478,6 +512,28 @@ final class CodeGenerator {
         }
     }
 
+    /** Generates an option that adds one object to a list. */
+    private void addAppending(Map<String, String> methods,
+            String type,
+            String method,
+            String key,
+            Mapping.Value value) {
+        List<VerbGenerator.Param> all = VerbGenerator.params(value.parts());
+        List<VerbGenerator.Param> fewer = all.stream().filter(part -> !part.json().equals(value.optional())).toList();
+        for (List<VerbGenerator.Param> parts : Set.of(all, fewer)) {
+            Stream<String> tags = parts.stream().map(p -> VerbGenerator.param(p.java(), p.doc()));
+            methods.put(method + "(" + parts.size() + ")",
+                    javadoc(value.doc(), Stream.concat(tags, Stream.of("@return these options")).toArray(String[]::new))
+                            + "public " + type + " " + method + "("
+                            + parts.stream().map(VerbGenerator.Param::declaration).collect(Collectors.joining(", "))
+                            + ") {\nreturn add(\"" + key + "\", Map.of("
+                            + parts.stream()
+                                    .map(p -> "\"" + p.json() + "\", " + p.java())
+                                    .collect(Collectors.joining(", "))
+                            + "));\n}\n");
+        }
+    }
+
     private void addOption(Map<String, String> methods,
             String owner,
             Mapping.Options options,
@@ -485,7 +541,7 @@ final class CodeGenerator {
             Mapping.Value value) throws IOException {
         JsonNode schema = null;
         for (String operation : options.operations()) {
-            schema = openApi.values(operation).get(key);
+            schema = openApi.values(operation, options.path()).get(key);
             if (schema == null) {
                 throw problem(owner, operation + " has no value " + key);
             }
@@ -494,8 +550,29 @@ final class CodeGenerator {
             }
         }
         String method = value.name() == null ? camel(key) : value.name();
+        if (value.append()) {
+            addAppending(methods, temporary(owner), method, key, value);
+            return;
+        }
         if (value.map() || !value.parts().isEmpty()) {
             methods.put(method, objectOption(temporary(owner), method, key, value));
+            return;
+        }
+        if (value.options() != null) {
+            String inner = temporary(value.options());
+            checkNested(owner, options, key, value);
+            String defaults = value.defaults().isEmpty()
+                    ? "snapshot()"
+                    : "snapshotWith(Map.of(" + new TreeMap<>(value.defaults()).entrySet()
+                            .stream()
+                            .map(e -> "\"" + e.getKey() + "\", " + e.getValue())
+                            .collect(Collectors.joining(", ")) + "))";
+            methods.put(method,
+                    javadoc(value.doc(),
+                            "@param options\n           the settings, as a lambda or as {@link " + inner + "}",
+                            "@return these options") + "public " + temporary(owner) + " " + method + "(Consumer<"
+                            + inner + "> options) {\nreturn put(\"" + key + "\", GHOptions.fill(new " + inner
+                            + "(), options)." + defaults + ");\n}\n");
             return;
         }
         String param = value.param() == null ? method : value.param();
@@ -557,6 +634,25 @@ final class CodeGenerator {
         }
     }
 
+    /** Checks that options fit the object that they go into. */
+    private void checkNested(String owner, Mapping.Options options, String key, Mapping.Value value) {
+        Mapping.Options inner = mapping.options().get(value.options());
+        if (inner == null) {
+            throw problem(owner, "the mapping has no options " + value.options());
+        }
+        List<String> path = Stream.concat(options.path().stream(), Stream.of(key)).toList();
+        for (String operation : options.operations()) {
+            Set<String> allowed = openApi.values(operation, path).keySet();
+            if (!allowed.containsAll(inner.values().keySet())) {
+                throw problem(owner, key + " has only " + allowed + ", which does not fit " + value.options());
+            }
+            Set<String> required = openApi.required(operation, path);
+            if (!value.defaults().keySet().equals(required)) {
+                throw problem(owner, key + " requires " + required + ", so it needs a default for each");
+            }
+        }
+    }
+
     private void checkOptionEnum(String owner, Mapping.Options options, String name, Set<String> values)
             throws IOException {
         Mapping.EnumSpec own = options.enums().get(name);
@@ -613,14 +709,24 @@ final class CodeGenerator {
         return fields;
     }
 
+    /** Finds the fields of the types that a type extends. */
+    private Map<String, Mapping.Field> inheritedFields(Mapping.Type type) {
+        Map<String, Mapping.Field> fields = new LinkedHashMap<>();
+        for (String parent = type.summary(); parent != null; parent = type(parent).summary()) {
+            fields.putAll(fieldsOf(type(parent)));
+        }
+        return fields;
+    }
+
     private Set<String> missingFields(String name, Mapping.Type type) {
         Set<String> fields = new TreeSet<>();
         List<Map<String, JsonNode>> schemas = type.schemas().stream().map(openApi::fields).toList();
         addMissing("", fieldsOf(type), schemas.get(0), fields);
         schemas.forEach(schema -> fields.removeIf(field -> !schema.containsKey(field.split("\\.")[0])));
-        if (type.summary() != null) {
-            fields.removeAll(fieldsOf(type(type.summary())).keySet());
-        }
+        fields.removeAll(inheritedFields(type).keySet());
+        type.wraps()
+                .values()
+                .forEach(wrapped -> fields.removeAll(openApi.fields(type(wrapped.type()).schemas().get(0)).keySet()));
         // One schema can serve a summary and its full type
         mapping.types()
                 .values()
@@ -650,7 +756,7 @@ final class CodeGenerator {
 
     private String optionsSource(String name, Mapping.Options options) throws IOException {
         for (String operation : options.operations()) {
-            for (String required : openApi.required(operation)) {
+            for (String required : openApi.required(operation, options.path())) {
                 if (!options.required().contains(required) && !options.values().containsKey(required)) {
                     throw problem(name, operation + " requires " + required);
                 }
@@ -797,8 +903,9 @@ final class CodeGenerator {
         Map<String, Set<String>> missing = new TreeMap<>();
         mapping.types().forEach((name, type) -> missing.put(name, missingFields(name, type)));
         mapping.options().forEach((name, options) -> {
-            Set<String> values = new TreeSet<>(openApi.values(options.operations().get(0)).keySet());
-            options.operations().forEach(operation -> values.retainAll(openApi.values(operation).keySet()));
+            Set<String> values = new TreeSet<>(openApi.values(options.operations().get(0), options.path()).keySet());
+            options.operations()
+                    .forEach(operation -> values.retainAll(openApi.values(operation, options.path()).keySet()));
             values.removeAll(options.values().keySet());
             values.removeAll(options.required());
             missing.put(name, values);

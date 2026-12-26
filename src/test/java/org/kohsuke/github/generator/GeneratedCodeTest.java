@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.Test;
 import org.kohsuke.github.GHLabel;
 import org.kohsuke.github.GHSnapshot;
+import org.kohsuke.github.GHTimelineItem;
 import org.kohsuke.github.GitHub;
 import org.kohsuke.github.GitHubBuilder;
 import org.kohsuke.github.connector.GitHubConnectorRequest;
@@ -83,7 +84,10 @@ public class GeneratedCodeTest {
         byte[] text = "text".getBytes(StandardCharsets.UTF_8);
         InputStreamFunction<byte[]> reader = InputStream::readAllBytes;
         Map<Class<?>, Object> arguments = new HashMap<>();
+        Consumer<Object> nothing = options -> {
+        };
         arguments.put(boolean.class, true);
+        arguments.put(Consumer.class, nothing);
         arguments.put(byte[].class, text);
         arguments.put(int.class, 7);
         arguments.put(long.class, 7L);
@@ -280,9 +284,9 @@ public class GeneratedCodeTest {
                 .toList();
     }
 
-    /** Parts of other objects have no JSON constructor, so they are made from their record. */
+    /** Parts and items of a timeline need more than their own JSON, so they are made from their record. */
     private static Object read(Class<?> type, Mapping.Type spec, JsonNode json) throws Exception {
-        if (!spec.isPart()) {
+        if (!spec.isPart() && !GHTimelineItem.class.isAssignableFrom(type)) {
             return GitHub.getMappingObjectReader().forType(type).readValue(json.toString());
         }
         Class<?> record = Class.forName(CodeGenerator.RECORDS + "." + spec.record());
@@ -360,6 +364,18 @@ public class GeneratedCodeTest {
             List<Method> getters = getters(type);
             Map<String, JsonNode> expected = new TreeMap<>();
             fields.forEach((key, field) -> expect(key, field, schema.get(key), json.get(key), expected));
+            Set<String> wrapped = entry.getValue()
+                    .wraps()
+                    .entrySet()
+                    .stream()
+                    .map(field -> CodeGenerator.getterName(field.getKey(), field.getValue(), ""))
+                    .collect(Collectors.toSet());
+            wrapped.forEach(getter -> expected.put(getter, json));
+            for (Mapping.Field field : entry.getValue().wraps().values()) {
+                Mapping.Type other = mapping.types().get(field.type());
+                Map<String, JsonNode> schemas = openApi.fields(other.schemas().get(0));
+                fields(mapping, other).forEach((key, inner) -> json.set(key, sample(key, schemas.get(key), inner)));
+            }
             assertThat(type.getName(),
                     getters.stream().map(Method::getName).collect(Collectors.toCollection(TreeSet::new)),
                     equalTo(expected.keySet()));
@@ -376,6 +392,9 @@ public class GeneratedCodeTest {
                 List<String> sent = new ArrayList<>();
                 collect(expected.get(getter.getName()), sent);
                 checkValue(getter.toString(), call(full, getter), sent);
+                if (wrapped.contains(getter.getName())) {
+                    continue; // its own fields are missing, and it is there
+                }
                 assertThat(getter.toString(),
                         call(empty, getter),
                         getter.getReturnType() == boolean.class ? equalTo(false) : nullValue());
@@ -395,7 +414,8 @@ public class GeneratedCodeTest {
         OpenApi openApi = openApi();
         for (Map.Entry<String, Mapping.Options> entry : mapping.options().entrySet()) {
             Class<?> type = javaClass(mapping, entry.getKey());
-            Map<String, JsonNode> values = openApi.values(entry.getValue().operations().get(0));
+            Map<String, JsonNode> values = openApi.values(entry.getValue().operations().get(0),
+                    entry.getValue().path());
             List<String> sent = new ArrayList<>();
             for (Method method : type.getDeclaredMethods()) {
                 if (method.isSynthetic() || !Modifier.isPublic(method.getModifiers())) {

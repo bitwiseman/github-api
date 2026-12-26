@@ -84,6 +84,7 @@ org.kohsuke.github.internal.Previews
 org.kohsuke.github.EnterpriseManagedSupport
 org.kohsuke.github.GHAutolinkBuilder
 org.kohsuke.github.GHRepositoryForkBuilder
+org.kohsuke.github.GHBranchProtectionCopy
 org.kohsuke.github.GHEndpoint
 org.kohsuke.github.GHEndpoint$Call
 org.kohsuke.github.GHIssueOrPullRequest
@@ -95,6 +96,10 @@ org.kohsuke.github.PagedIterableWithTotal
 org.kohsuke.github.GHPage
 org.kohsuke.github.PagedIterableV2$ConvertingIterator
 org.kohsuke.github.RequestValues
+org.kohsuke.github.GHActorOptions
+org.kohsuke.github.GHBranchProtectionOptions
+org.kohsuke.github.GHBranchQuery
+org.kohsuke.github.GHBranches
 org.kohsuke.github.GHCommitFileStatus
 org.kohsuke.github.GHCommitQuery
 org.kohsuke.github.GHCommits
@@ -151,8 +156,11 @@ org.kohsuke.github.GHRepositoryQuery
 org.kohsuke.github.GHRepositoryQuery$Sort
 org.kohsuke.github.GHRepositoryQuery$Type
 org.kohsuke.github.GHRepositoryUpdateOptions
+org.kohsuke.github.GHReviewProtectionOptions
 org.kohsuke.github.GHSquashMergeCommitMessage
 org.kohsuke.github.GHSquashMergeCommitTitle
+org.kohsuke.github.GHStatusCheckProtectionOptions
+org.kohsuke.github.GHTimeline
 org.kohsuke.github.GHUserRepositories
 org.kohsuke.github.GHUserType
 org.kohsuke.github.GHVisibility

@@ -97,6 +97,15 @@ public class GHIssueReference extends GHReference {
     }
 
     /**
+     * Gets what happened, in order. Sends no request.
+     *
+     * @return the items
+     */
+    public GHTimeline timeline() {
+        return new GHTimeline(endpoint().child("timeline"));
+    }
+
+    /**
      * Changes the issue. Sends one request, whatever the number of values.
      *
      * @param options

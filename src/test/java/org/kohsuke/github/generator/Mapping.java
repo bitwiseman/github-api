@@ -74,7 +74,8 @@ record Mapping(
 
     /**
      * One data type and its record. It extends a reference or a summary, or it is a part of another object. Its actions
-     * are the verbs that need its data, which a reference does not have.
+     * are the verbs that need its data, which a reference does not have. It wraps another type if GitHub sends the
+     * fields of both in one object.
      */
     record Type(
         String doc,
@@ -87,8 +88,11 @@ record Mapping(
         @JsonProperty("implements") String implemented,
         List<String> groups,
         Map<String, Field> fields,
+        Map<String, Field> wraps,
+        Subtypes subtypes,
         Map<String, Action> actions) {
         Type {
+            wraps = orEmpty(wraps);
             actions = orEmpty(actions);
             groups = orEmpty(groups);
             fields = orEmpty(fields);
@@ -99,14 +103,29 @@ record Mapping(
         }
     }
 
-    /** The options of one or more operations. Required values are parameters of the method, not options. */
+    /**
+     * The types that a list can hold, by the values of the property that tells them apart. The other type is for values
+     * that nobody listed, because GitHub adds some without notice.
+     */
+    record Subtypes(
+        String property,
+        String other,
+        Map<String, List<String>> types) {
+    }
+
+    /**
+     * The options of one or more operations. Required values are parameters of the method, not options. With a path,
+     * they are an object inside the body.
+     */
     record Options(
         String doc,
         List<String> operations,
         List<String> required,
         Map<String, EnumSpec> enums,
-        Map<String, Value> values) {
+        Map<String, Value> values,
+        List<String> path) {
         Options {
+            path = orEmpty(path);
             required = orEmpty(required);
             enums = orEmpty(enums);
             values = orEmpty(values);
@@ -114,8 +133,10 @@ record Mapping(
     }
 
     /**
-     * One option. A map option takes a key and a value, and collects them in an object. An option with parts takes
-     * several values at once, and sends them as an object.
+     * One option. An option can have options of its own, with defaults for what GitHub requires in there. An option
+     * that appends adds one object to a list, and has a second method without its optional part. A map option takes a
+     * key and a value, and collects them in an object. An option with parts takes several values at once, and sends
+     * them as an object.
      */
     record Value(
         String name,
@@ -128,8 +149,13 @@ record Mapping(
         String type,
         String clear,
         boolean map,
-        Map<String, String> parts) {
+        Map<String, String> parts,
+        boolean append,
+        String optional,
+        String options,
+        Map<String, String> defaults) {
         Value {
+            defaults = orEmpty(defaults);
             parts = orEmpty(parts);
         }
     }
@@ -179,7 +205,9 @@ record Mapping(
 
     /**
      * A named action: a fixed update, or an operation of its own. An action without a type returns nothing. Params are
-     * required values of the caller, and sends are values that the library adds, as Java expressions.
+     * required values of the caller, and sends are values that the library adds, as Java expressions. Nulls are values
+     * that GitHub requires, so the library sends null if the caller leaves them out. An action with an expression sends
+     * nothing.
      */
     record Action(
         String doc,
@@ -190,8 +218,11 @@ record Mapping(
         String returns,
         String nullWhen,
         Map<String, String> params,
-        Map<String, String> sends) {
+        Map<String, String> sends,
+        List<String> nulls,
+        String expression) {
         Action {
+            nulls = orEmpty(nulls);
             params = orEmpty(params);
             sends = orEmpty(sends);
         }

@@ -122,6 +122,15 @@ public class GHPullRequestReference extends GHReference {
     }
 
     /**
+     * Gets what happened, in order. Sends no request.
+     *
+     * @return the items
+     */
+    public GHTimeline timeline() {
+        return new GHTimeline(issue().endpoint().child("timeline"));
+    }
+
+    /**
      * Changes the pull request. Sends one request, whatever the number of values.
      *
      * @param options

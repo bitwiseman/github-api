@@ -129,6 +129,17 @@ final class GHEndpoint {
         return fullName == null ? inRepository(root, apiUrl) : ofRepository(root, fullName);
     }
 
+    /** Gets the endpoint that an address names, for objects that do not say which branch they belong to. */
+    @CheckForNull
+    static GHEndpoint ofRepositoryPath(GitHub root, @CheckForNull String apiUrl) {
+        Matcher matcher = apiUrl == null ? null : REPOSITORY_PATH.matcher(apiUrl);
+        if (matcher == null || !matcher.find() || !apiUrl.startsWith("/", matcher.end())) {
+            return null;
+        }
+        String below = apiUrl.substring(matcher.end() + 1).replaceFirst("[?#].*", "").replace("+", "%2B");
+        return new GHEndpoint(root, matcher.group()).child(URLDecoder.decode(below, StandardCharsets.UTF_8));
+    }
+
     @CheckForNull
     static GHEndpoint ofUser(GitHub root, @CheckForNull String login) {
         return login == null ? null : new GHEndpoint(root, "/users").child(login);

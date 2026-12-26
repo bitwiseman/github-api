@@ -198,7 +198,12 @@ final class OpenApi {
         });
         mapping.types()
                 .values()
-                .forEach(t -> t.actions().values().stream().map(Mapping.Action::operation).forEach(ids::add));
+                .forEach(t -> t.actions()
+                        .values()
+                        .stream()
+                        .map(Mapping.Action::operation)
+                        .filter(Objects::nonNull)
+                        .forEach(ids::add));
         mapping.collections().values().forEach(c -> {
             ids.add(c.list().operation());
             Stream.of(c.add(), c.remove()).filter(Objects::nonNull).forEach(change -> ids.add(change.operation()));
@@ -254,12 +259,35 @@ final class OpenApi {
     }
 
     Set<String> required(String operation) {
+        return required(operation, List.of());
+    }
+
+    Set<String> required(String operation, List<String> path) {
+        JsonNode object = data.path("operations").path(operation);
+        for (int i = 0; i < path.size(); i++) {
+            object = object.path(i == 0 ? "values" : "properties").path(path.get(i));
+        }
         Set<String> names = new TreeSet<>();
-        data.path("operations").path(operation).path("required").forEach(name -> names.add(name.asText()));
+        JsonNode properties = object.path("properties");
+        object.path("required").forEach(name -> {
+            if (!properties.path(name.asText()).path("deprecated").asBoolean()) {
+                names.add(name.asText());
+            }
+        });
         return names;
     }
 
     Map<String, JsonNode> values(String operation) {
         return toMap(data.path("operations").path(operation).path("values"));
+    }
+
+    /** Gets the values of an object inside the body. */
+    Map<String, JsonNode> values(String operation, List<String> path) {
+        Map<String, JsonNode> values = values(operation);
+        for (String step : path) {
+            values = toMap(require(values.getOrDefault(step, MissingNode.getInstance()), operation + "/" + step)
+                    .path("properties"));
+        }
+        return values;
     }
 }

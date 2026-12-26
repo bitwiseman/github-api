@@ -16,7 +16,7 @@ import java.util.stream.Stream;
 final class VerbGenerator {
 
     /** A parameter that the caller has to give. The JSON name is not always a Java name. */
-    private record Param(
+    record Param(
         String type,
         String json,
         String doc) {
@@ -44,11 +44,11 @@ final class VerbGenerator {
 
     private static final String PAGES = " The first request goes out when you read the first item, and each page loads when you reach it.";
 
-    private static String param(String name, String text) {
+    static String param(String name, String text) {
         return "@param " + name + "\n           " + text;
     }
 
-    private static List<Param> params(Map<String, String> params) {
+    static List<Param> params(Map<String, String> params) {
         return params.entrySet().stream().map(e -> Param.of(e.getKey(), e.getValue())).toList();
     }
 
@@ -74,6 +74,14 @@ final class VerbGenerator {
                     "@return " + what + " after the change. This instance stays as it is.");
             return;
         }
+        if (spec.expression() != null) {
+            method(action,
+                    java(spec.type()) + " " + action + "()",
+                    "return " + spec.expression() + ";",
+                    spec.doc() + " Sends no request.",
+                    "@return " + spec.returns());
+            return;
+        }
         OpenApi.Operation operation = operation(spec.operation(), null, null, spec.type(), false);
         String below = operation.path().equals(path) ? "" : operation.path().replace(path + "/", "");
         if (below.contains("{") || operation.path().equals(below)) {
@@ -84,7 +92,9 @@ final class VerbGenerator {
         }
         Set<String> required = openApi.required(spec.operation());
         List<Param> params = params(spec.params());
-        Set<String> sent = Stream.concat(params.stream().map(Param::json), spec.sends().keySet().stream())
+        Set<String> sent = Stream
+                .of(params.stream().map(Param::json), spec.sends().keySet().stream(), spec.nulls().stream())
+                .flatMap(names -> names)
                 .collect(Collectors.toSet());
         if (!sent.containsAll(required)) {
             throw problem(spec.operation() + " requires " + required);
@@ -103,7 +113,8 @@ final class VerbGenerator {
                 + new TreeMap<>(spec.sends()).entrySet()
                         .stream()
                         .map(e -> ".put(\"" + e.getKey() + "\", " + e.getValue() + ")")
-                        .collect(Collectors.joining());
+                        .collect(Collectors.joining())
+                + (spec.nulls().isEmpty() ? "" : ".orNull(\"" + String.join("\", \"", spec.nulls()) + "\")");
         String target = "endpoint()" + (below.isEmpty() ? "" : ".child(\"" + below.replace("/", "\", \"") + "\")") + "."
                 + operation.method() + "(";
         Mapping.Type type2 = mapping.types().get(spec.type());
@@ -113,6 +124,10 @@ final class VerbGenerator {
         String open = nullable ? "get(" : part ? "new " + result + "(" + client : "";
         String close = nullable ? ", value -> new " + result + "(" + client + "value))" : part ? ")" : "";
         String response = spec.type() == null ? "" : (part ? type2.record() : result) + ".class, ";
+        if (operation.method().equals("delete") && spec.type() == null && sent.isEmpty()) {
+            method(action, "void " + action + "()", target + ");", doc, see(spec.operation()));
+            return;
+        }
         if (spec.options() == null) {
             method(action,
                     result + " " + action + "(" + signature + ")",

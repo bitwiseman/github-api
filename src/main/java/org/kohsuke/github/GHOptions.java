@@ -2,8 +2,10 @@ package org.kohsuke.github;
 
 import org.kohsuke.github.internal.EnumUtils;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -92,6 +94,17 @@ public abstract class GHOptions<S extends GHOptions<S>> implements Consumer<S> {
         return getClass().getSimpleName() + values;
     }
 
+    /** Adds to a list of objects. The old list stays as it is, because a copy can share it. */
+    final S add(String name, Map<String, Object> item) {
+        List<Object> items = new ArrayList<>();
+        if (values.get(name) instanceof List<?> old) {
+            items.addAll(old);
+        }
+        items.add(item);
+        values.put(name, Collections.unmodifiableList(items));
+        return self();
+    }
+
     /** Sends an explicit null, which tells GitHub to remove the value. */
     final S clear(String name) {
         values.put(name, null);
@@ -124,5 +137,12 @@ public abstract class GHOptions<S extends GHOptions<S>> implements Consumer<S> {
 
     final Map<String, Object> snapshot() {
         return Collections.unmodifiableMap(new LinkedHashMap<>(values));
+    }
+
+    /** Gets the values, with a default for each one that GitHub requires here and the caller left out. */
+    final Map<String, Object> snapshotWith(Map<String, Object> defaults) {
+        Map<String, Object> all = new LinkedHashMap<>(defaults);
+        all.putAll(values);
+        return Collections.unmodifiableMap(all);
     }
 }

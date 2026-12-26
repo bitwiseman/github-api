@@ -91,6 +91,16 @@ public class V2ApiTest {
             + "/repos/o/r/releases/5','assets':[{'id':7,'name':'app.jar','url':'" + API
             + "/repos/o/r/releases/assets/7'}]}";
 
+    private static final String PROTECTION_PATH = "/repos/o/r/branches/release/v2.x/protection";
+    private static final String PROTECTION = "{'url':'" + API + PROTECTION_PATH + "','required_status_checks':{'url':'"
+            + API + PROTECTION_PATH + "/required_status_checks','strict':true,'contexts':['old'],"
+            + "'checks':[{'context':'build','app_id':null},{'context':'site','app_id':15368}]},"
+            + "'required_pull_request_reviews':{'url':'" + API + PROTECTION_PATH
+            + "/required_pull_request_reviews','dismiss_stale_reviews':true,'require_code_owner_reviews':false,"
+            + "'required_approving_review_count':2,'dismissal_restrictions':{'users':[" + BOT
+            + "],'teams':[{'slug':'core'}],'apps':[]}},'restrictions':{'users':[],'teams':[{'slug':'core'}],"
+            + "'apps':[{'slug':'ci'}]},'enforce_admins':{'enabled':true},'allow_deletions':{'enabled':false},"
+            + "'required_signatures':{'enabled':true}}";
     private static String run(int attempt) {
         return "{'id':8,'run_attempt':" + attempt + ",'status':'completed','conclusion':'startup_failure','url':'" + API
                 + "/repos/o/r/actions/runs/8'}";
@@ -115,12 +125,14 @@ public class V2ApiTest {
             throw new UncheckedIOException(e);
         }
     }
-    private final Map<String, String> answers = new HashMap<>();
-    private final Map<String, Integer> statuses = new HashMap<>();
 
+    private final Map<String, String> answers = new HashMap<>();
+
+    private final Map<String, Integer> statuses = new HashMap<>();
     private final List<String> accepts = new ArrayList<>();
 
     private final Map<String, String> contentTypes = new HashMap<>();
+
     private final List<String> requests = new ArrayList<>();
 
     private GitHub gitHub;
@@ -211,6 +223,19 @@ public class V2ApiTest {
         assertThat(bot.getPublicReposCount(), is(3));
         assertThat(bot.read(), equalTo(bot));
         assertThat(requests, everyItem(is("GET /users/dependabot%5Bbot%5D")));
+    }
+
+    /** GitHub sends no address for a branch, but one for its commit. */
+    @Test
+    public void branches() {
+        String branch = "{'name':'a/b','protected':true,'commit':{'sha':'abc','url':'" + API
+                + "/repos/o/r/commits/abc'}}";
+        answers.put("GET /repos/o/r/branches?protected=true", "[" + branch + "]");
+        answers.put("POST /repos/o/r/branches/a/b/rename", branch.replace("a/b", "c"));
+        GHBranchV2 found = repository.branches().list(q -> q.onlyProtected(true)).toList().get(0);
+        assertThat(found, equalTo(repository.branch("a/b")));
+        assertThat(found.rename("c"), equalTo(repository.branch("c")));
+        assertThat(requests.get(1), sentOne("POST /repos/o/r/branches/a/b/rename {\"new_name\":\"c\"}"));
     }
 
     /** Commits: the summary leaves out what lists leave out. */
@@ -693,7 +718,6 @@ public class V2ApiTest {
         assertThat(repository.getNetworkCount(), is(4));
         assertThat(requests, empty());
     }
-
     /** Organizations list the private repositories that the user address leaves out. */
     @Test
     public void organizations() {
@@ -732,7 +756,6 @@ public class V2ApiTest {
                         "GET /orgs/o/repos?type=private&sort=updated&direction=asc",
                         "POST /orgs/o/repos {\"name\":\"r\"}"));
     }
-
     /** The page size belongs to the result, and setting it leaves the original as it is. */
     @Test
     public void pageSizeReturnsNewIterable() {
@@ -759,6 +782,76 @@ public class V2ApiTest {
         assertThat(labels.toList(), hasSize(2));
         assertThat(requests, hasSize(3));
     }
+
+    /** The parts have an update of their own, which keeps what the caller leaves out. */
+    @Test
+    public void partsOfProtection() {
+        String path = "/repos/o/r/branches/main/protection";
+        answers.put("PATCH " + path + "/required_status_checks", "{'strict':true}");
+        answers.put("POST " + path + "/required_signatures", "{'enabled':true}");
+        answers.put("DELETE " + path + "/required_signatures", "");
+        GHBranchProtectionReference protection = repository.branch("main").protection();
+        GHStatusCheckProtectionOptions build = new GHStatusCheckProtectionOptions().check("build");
+        protection.requiredStatusChecks().update(build.andThen(c -> c.check("site")));
+        assertThat("a copy has its own list", build.toString(), not(containsString("site")));
+        assertThat(protection.requiredSignatures().enable().isEnabled(), is(true));
+        protection.requiredSignatures().disable();
+        assertThat(requests,
+                sent("PATCH " + path
+                        + "/required_status_checks {\"checks\":[{\"context\":\"build\"},{\"context\":\"site\"}]}",
+                        "POST " + path + "/required_signatures {}",
+                        "DELETE " + path + "/required_signatures"));
+    }
+
+    /** One setting can change without losing the others, although GitHub sends and accepts different forms. */
+    @Test
+    public void protectionCanBeCopied() {
+        answers.put("GET " + PROTECTION_PATH, PROTECTION);
+        answers.put("PUT " + PROTECTION_PATH, PROTECTION);
+        GHBranchProtectionV2 now = repository.branch("release/v2.x").protection().read();
+        GHBranchProtectionOptions options = now.toOptions();
+        assertThat(requests, hasSize(1));
+        now.replace(options.allowDeletions(true));
+        String actors = "{\"users\":[\"dependabot[bot]\"],\"teams\":[\"core\"],\"apps\":[]}";
+        assertThat(requests.get(1),
+                sentOne("PUT " + PROTECTION_PATH + " {\"allow_deletions\":true,\"allow_force_pushes\":false,"
+                        + "\"allow_fork_syncing\":false,\"block_creations\":false,\"enforce_admins\":true,"
+                        + "\"lock_branch\":false,\"required_conversation_resolution\":false,"
+                        + "\"required_linear_history\":false,\"required_status_checks\":{\"strict\":true,\"checks\":["
+                        + "{\"context\":\"build\",\"app_id\":-1},{\"context\":\"site\",\"app_id\":15368}]},"
+                        + "\"required_pull_request_reviews\":{\"dismiss_stale_reviews\":true,"
+                        + "\"require_code_owner_reviews\":false,\"require_last_push_approval\":false,"
+                        + "\"required_approving_review_count\":2,\"dismissal_restrictions\":" + actors
+                        + "},\"restrictions\":{\"users\":[],\"teams\":[\"core\"],\"apps\":[\"ci\"]}}"));
+
+        answers.put("GET /repos/o/r/branches/bare/protection",
+                "{'url':'x','required_pull_request_reviews':{'bypass_pull_request_allowances':{'users':[]}},"
+                        + "'required_status_checks':{}}");
+        GHBranchProtectionOptions bare = repository.branch("bare").protection().read().toOptions();
+        assertThat(bare.matches(b -> b.allowDeletions(false)), is(false));
+        assertThat(bare.toString(), not(containsString("restrictions={")));
+    }
+
+    /** GitHub sends no name in a protection, only its own address. The branch can have a slash. */
+    @Test
+    public void protectionHasAddressOfItsBranch() {
+        answers.put("GET " + PROTECTION_PATH, PROTECTION);
+        GHBranchProtectionReference reference = repository.branch("release/v2.x").protection();
+        GHBranchProtectionV2 protection = reference.read();
+        assertThat(protection, equalTo(reference));
+        assertThat(protection.getRequiredReviews(), equalTo(reference.requiredReviews()));
+        assertThat(protection.getRequiredStatusChecks(), equalTo(reference.requiredStatusChecks()));
+        assertThat(protection.getRestrictions().getTeamSlugs(), contains("core"));
+        assertThat(protection.isSignatureRequired(), is(true));
+        assertThat(repository.branch("dev").protection().readOptional().isPresent(), is(false));
+
+        assertThat(GHEndpoint.ofRepositoryPath(gitHub, API + "/repos/o/r/branches/a%2Fb+%5Bc%5D?x#y"),
+                equalTo(GHEndpoint.ofRepository(gitHub, "o/r").child("branches", "a/b+[c]")));
+        assertThat(GHEndpoint.ofRepositoryPath(gitHub, null), nullValue());
+        assertThat(GHEndpoint.ofRepositoryPath(gitHub, API + "/users/o"), nullValue());
+        assertThat(GHEndpoint.ofRepositoryPath(gitHub, API + "/repos/o/r"), nullValue());
+    }
+
     /** Pull request actions work on a summary, and labels go through the issue. */
     @Test
     public void pullRequestActions() {
@@ -799,6 +892,7 @@ public class V2ApiTest {
                         "GET /repos/o/r/pulls/5/commits",
                         "PATCH /repos/o/r/pulls/5 {\"title\":\"T\",\"body\":null,\"base\":\"dev\"}"));
     }
+
     /** One query serves many repositories, and can grow without changing the original. */
     @Test
     public void queriesCombine() {
@@ -897,6 +991,27 @@ public class V2ApiTest {
         assertThat(requests.get(requests.size() - 1), is("DELETE /repos/o/r/releases/5"));
     }
 
+    /** GitHub turns off what the request leaves out, so the verb is not update. It wants null for four of them. */
+    @Test
+    public void replaceSendsEverything() {
+        String path = "/repos/o/r/branches/main/protection";
+        answers.put("PUT " + path, PROTECTION);
+        GHBranchProtectionReference protection = repository.branch("main").protection();
+        protection.replace();
+        protection.replace(p -> p.requiredStatusChecks(c -> c.check("build").check("site", 7))
+                .requiredReviews(r -> r.requiredApprovals(1).bypassAllowances(a -> a.users("x")))
+                .restrictions(a -> a.apps("ci"))
+                .enforceAdmins(true));
+        assertThat(requests,
+                sent("PUT " + path + " {\"enforce_admins\":null,\"required_pull_request_reviews\":null,"
+                        + "\"required_status_checks\":null,\"restrictions\":null}",
+                        "PUT " + path + " {\"enforce_admins\":true,\"required_pull_request_reviews\":{"
+                                + "\"required_approving_review_count\":1,\"bypass_pull_request_allowances\":{"
+                                + "\"users\":[\"x\"]}},\"required_status_checks\":{\"strict\":false,\"checks\":["
+                                + "{\"context\":\"build\"},{\"context\":\"site\",\"app_id\":7}]},"
+                                + "\"restrictions\":{\"users\":[],\"teams\":[],\"apps\":[\"ci\"]}}"));
+    }
+
     /** Repositories of a user and of the authenticated user, and changes to one repository. */
     @Test
     public void repositories() {
@@ -961,6 +1076,13 @@ public class V2ApiTest {
         assertThat(unnamed.getOwner(), nullValue());
     }
 
+    /** A value that a caller clears stays cleared beside the values that the library adds. */
+    @Test
+    public void requestValuesKeepNull() {
+        RequestValues values = RequestValues.copyOf(new GHIssueUpdateOptions().clearBody()).orNull("body", "x");
+        assertThat(values.toString(), is("RequestValues{body=null, x=null}"));
+    }
+
     /** Every getter of a summary reads what GitHub sent. */
     @Test
     public void summaryGetters() {
@@ -997,6 +1119,43 @@ public class V2ApiTest {
         assertThat(PagedIterableV2.of(List.of("a", "b")).stream().count(), is(2L));
         assertThat(new GHNotFoundException("gone").getStatusCode(), is(404));
         assertThat(new HttpExceptionV2("busy", 503).getStatusCode(), is(503));
+    }
+
+    /** A timeline has many types of item. What GitHub adds later arrives as a plain event. */
+    @Test
+    public void timelineItemsHaveTypes() {
+        String event = "'id':1,'actor':" + BOT + ",'created_at':'2026-01-02T03:04:05Z','event':";
+        answers.put("GET /repos/o/r/issues/5/timeline",
+                "[{" + event + "'labeled','label':{'name':'bug','color':'ff0000'}},"
+                        + COMMENT.replace("{'id':9", "{'event':'commented','id':9")
+                        + ",{'event':'committed','sha':'abc','author':{'name':'A'}},{" + event
+                        + "'invented'},{'event':'line-commented','comments':[]},{'event':'cross-referenced',"
+                        + "'source':{'type':'issue','issue':" + ISSUE + "}},{" + event
+                        + "'closed','state_reason':'not_planned'},{" + event + "null}]");
+        List<GHTimelineItem> items = repository.pullRequest(5).timeline().list().toList();
+
+        assertThat(items.stream().<Object>map(Object::getClass).toList(),
+                is(List.of(GHTimelineLabelChange.class,
+                        GHTimelineComment.class,
+                        GHTimelineCommit.class,
+                        GHTimelineEvent.class,
+                        GHTimelineItem.class,
+                        GHTimelineCrossReference.class,
+                        GHTimelineStateChange.class,
+                        GHTimelineEvent.class)));
+        assertThat(items.get(3).getEvent(), is("invented"));
+        assertThat(((GHTimelineEvent) items.get(3)).getActor().getLogin(), is("dependabot[bot]"));
+        assertThat(((GHTimelineLabelChange) items.get(0)).getLabelName(), is("bug"));
+        assertThat("fields of the parent", ((GHTimelineLabelChange) items.get(0)).getId(), is(1L));
+        assertThat(((GHTimelineStateChange) items.get(6)).getStateReason(), is(GHIssueStateReason.NOT_PLANNED));
+        assertThat(((GHTimelineCrossReference) items.get(5)).getSource(), equalTo(repository.issue(5)));
+
+        answers.put("DELETE /repos/o/r/issues/comments/9", "");
+        GHIssueCommentV2 comment = ((GHTimelineComment) items.get(1)).getComment();
+        assertThat(comment.getBody(), is("Thanks"));
+        comment.delete();
+        assertThat(requests.get(1), is("DELETE /repos/o/r/issues/comments/9"));
+        assertThat("no address", items.get(0), not(repository.issue(5).timeline().list().iterator().next()));
     }
 
     /** A value that the library does not know can be read but not sent. */
