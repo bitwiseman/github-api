@@ -53,14 +53,13 @@ public class RequesterTest {
     }
 
     /**
-     * Other code must not be able to replace the way requests are created.
+     * Other code must not be able to set how requests are created, even before {@link GitHub} is loaded. Otherwise it
+     * could stop {@link GitHub} from loading.
      */
     @Test
-    public void setFactoryRejectsSecondCall() {
-        GitHub gitHub = GitHub.offline();
+    public void setFactoryRejectsOtherCallers() {
+        assertThrows(IllegalCallerException.class, () -> Requester.setFactory(unused -> null));
 
-        assertThrows(IllegalStateException.class, () -> Requester.setFactory(unused -> null));
-
-        assertThat(Requester.of(gitHub).getClass(), equalTo(Requester.class));
+        assertThat(Requester.of(GitHub.offline()).getClass(), equalTo(Requester.class));
     }
 }

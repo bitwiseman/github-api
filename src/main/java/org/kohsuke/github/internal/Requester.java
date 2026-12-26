@@ -36,6 +36,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Iterator;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -80,20 +81,25 @@ public class Requester extends GitHubRequestBuilder<Requester> {
      */
     @Nonnull
     public static Requester of(@Nonnull GitHub gitHub) {
+        Objects.requireNonNull(gitHub, "gitHub");
         // Any GitHub instance means the class is initialized, which sets the factory
         return FACTORY.get().apply(gitHub);
     }
 
     /**
-     * Sets how {@link #of(GitHub)} creates requests. Only {@link GitHub} calls this, when its class is initialized.
+     * Sets how {@link #of(GitHub)} creates requests. Only {@link GitHub} can call this. It does so when its class is
+     * initialized.
      *
      * @param factory
      *            creates a request for an instance
+     * @throws IllegalCallerException
+     *             if any other class calls this method
      */
     public static void setFactory(@Nonnull Function<GitHub, Requester> factory) {
-        if (!FACTORY.compareAndSet(null, factory)) {
-            throw new IllegalStateException("The factory is already set");
+        if (StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass() != GitHub.class) {
+            throw new IllegalCallerException("Only GitHub can set the factory");
         }
+        FACTORY.set(factory);
     }
 
     /** The client. */
