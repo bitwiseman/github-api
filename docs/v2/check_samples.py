@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-RENAMED = "GHRepository GHPullRequest GHIssue GHIssueComment GHIssueState GHLabel GHUser GHOrganization GHCommit GHRelease GHWorkflow GHWorkflowRun GHWorkflowJob PagedIterable HttpException".split()
+RENAMED = "GHRepository GHPullRequest GHIssue GHIssueComment GHIssueState GHLabel GHUser GHOrganization GHCommit GHBranch GHBranchProtection GHRelease GHWorkflow GHWorkflowRun GHWorkflowJob PagedIterable HttpException".split()
 FIELDS = """static GitHub github; static GHRepositoryReference repo; static GHIssue issue; static GHPullRequestSummary summary; static GHPullRequest pull;
 static boolean onlyMine; static GHReleaseReference release; static Path target; static byte[] content;"""
 

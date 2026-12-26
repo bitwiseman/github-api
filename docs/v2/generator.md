@@ -1,7 +1,7 @@
 # github-api 2.x: the code generator
 
 The generator writes records, data types, options, enums, references, collections and the native-image lists. The shared base classes
-and `GHIssueOrPullRequest` are by hand.
+`GHIssueOrPullRequest` and `GHBranchProtectionCopy` are by hand.
 
 Records go to `org.kohsuke.github.internal.records`, one component per line. Everything else goes to `org.kohsuke.github`.
 
@@ -62,6 +62,12 @@ More forms, each with an example in the mapping:
 | A new object at an address from the caller | `key` in `create` | `GHDirectory` |
 | An upload | `upload: true` in `create` | `GHReleaseAssets` |
 | Two nouns with one name | `name` on the second | `workflowById` |
+| An object in the body with settings of its own | `options` on the value, `path` on the inner options, `defaults` | `GHBranchProtectionOptions` |
+| An option that adds to a list of objects | `append: true`, `parts`, `optional` | `check` |
+| Values that GitHub requires and accepts as null | `nulls` on the action | `replace` |
+| A method that sends nothing and is written by hand | `expression` on the action | `toOptions` |
+| A list with several types | `subtypes` on the base type | `GHTimelineItem` |
+| A type that holds another one from the same JSON | `wraps` | `GHTimelineComment` |
 | An option that is an object | `parts`, and `map: true` if the caller chooses the keys | `inputs` |
 
 A list inside an object with `total_count` needs nothing. The generator sees it in GitHub's description.

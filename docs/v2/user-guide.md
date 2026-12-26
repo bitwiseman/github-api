@@ -1,7 +1,7 @@
 # github-api 2.x user guide
 
 This guide uses the final 2.x names. In the proof of concept, add `V2` to `GHRepository`, `GHPullRequest`, `GHIssue`,
-`GHIssueComment`, `GHIssueState`, `GHLabel`, `GHUser`, `GHCommit`, `GHRelease`, `GHWorkflow`, `GHWorkflowRun`, `GHWorkflowJob`,
+`GHIssueComment`, `GHIssueState`, `GHLabel`, `GHUser`, `GHCommit`, `GHBranch`, `GHBranchProtection`, `GHRelease`, `GHWorkflow`, `GHWorkflowRun`, `GHWorkflowJob`,
 `PagedIterable` and `HttpException`.
 
 ## The pattern
@@ -153,6 +153,9 @@ both. GitHub also answers "not found" when the repository is missing or your tok
 | Release | `repo.releases()` | `repo.release(id)`, `repo.releaseByTag("v1")`, `repo.latestRelease()` | `GHRelease` | `GHRelease` |
 | Release file | `release.assets()` | `release.asset(id)` | `GHReleaseAsset` | `GHReleaseAsset` |
 | File | `repo.files()`, `repo.directory("src")` | `repo.file("pom.xml")` | `GHFileSummary` | `GHFile` |
+| Branch | `repo.branches()` | `repo.branch("main")` | `GHBranch` | `GHBranch` |
+| Branch protection | | `branch.protection()` | | `GHBranchProtection` |
+| Timeline | `issue.timeline()`, `pull.timeline()` | | `GHTimelineItem` | |
 | Workflow | `repo.workflows()` | `repo.workflow("ci.yml")`, `repo.workflow(id)` | `GHWorkflow` | `GHWorkflow` |
 | Workflow run | `repo.workflowRuns()`, `workflow.runs()` | `repo.workflowRun(id)`, `run.attempt(1)` | `GHWorkflowRun` | `GHWorkflowRun`, `GHWorkflowRunAttempt` |
 | Workflow job | `run.jobs()`, `attempt.jobs()` | `repo.workflowJob(id)` | `GHWorkflowJob` | `GHWorkflowJob` |
@@ -260,6 +263,51 @@ long failed = repo.workflowRuns().list(q -> q.status(GHWorkflowRunQuery.Status.F
 - `run.rerun()` starts a new attempt. `run.read()` gives the latest one, and `run.attempt(1).read()` an earlier one.
 - `readTotalCount()` sends one request. Only lists whose total GitHub sends have it.
 
+### Branch protection
+
+`replace` sets everything at once, and **turns off what you leave out**:
+
+```java
+GHBranchProtectionReference protection = repo.branch("main").protection();
+protection.replace(p -> p.enforceAdmins(true)
+        .requiredReviews(r -> r.requiredApprovals(1))
+        .requiredStatusChecks(c -> c.strict(true).check("build").check("site")));
+```
+
+To change one setting, start with the ones that the branch has:
+
+```java
+GHBranchProtection now = repo.branch("main").protection().read();
+now.replace(now.toOptions().allowDeletions(true));
+```
+
+Reviews and checks also have an `update`, which keeps what you leave out:
+
+```java
+repo.branch("main").protection().requiredReviews().update(r -> r.requiredApprovals(2));
+```
+
+- `readOptional()` is empty if nobody protected the branch. Rulesets are not part of it.
+- `check("build")` lets GitHub choose the app that has to report the check. `check("build", -1)` accepts any app.
+
+### Timelines
+
+The items of a timeline have different types:
+
+```java
+for (GHTimelineItem item : repo.issue(42).timeline().list()) {
+    if (item instanceof GHTimelineComment comment) {
+        System.out.println(comment.getComment().getBody());
+    } else if (item instanceof GHTimelineLabelChange change) {
+        System.out.println(change.getEvent() + " " + change.getLabelName());
+    } else if (item instanceof GHTimelineEvent event) {
+        System.out.println(event.getEvent() + " at " + event.getCreatedAt());
+    }
+}
+```
+
+Test for `GHTimelineEvent` last, because other types extend it. A kind that the library does not know has this type.
+
 ## Equality
 
 Two objects are equal when they have the same address on the same server. A summary equals its full object, and an object equals
@@ -330,6 +378,8 @@ still compiles and never runs. The same is true for `catch (FileNotFoundExceptio
 | `content.read()` | `file.getContent()`, or `file.readRaw(...)` |
 | `repo.getLatestRelease()` | `repo.latestRelease().readOptional()` |
 | `release.uploadAsset(name, stream, type)` | `release.assets().create(name, type, stream)` |
+| `branch.enableProtection()...enable()` | `repo.branch("main").protection().replace(p -> ...)` |
+| `issue.listEvents()` | `issue.timeline().list()` |
 | `run.downloadLogs(...)` | `run.logs().readRaw(...)` |
 | a call that returned `null` for a missing object | `readOptional()` |
 | `catch (IOException e)` | `catch (GHException e)` |

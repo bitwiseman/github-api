@@ -37,6 +37,9 @@ There is one way to do each thing. The five verbs are `create`, `read`, `update`
 only: `add` and `remove` change membership, such as the labels on an issue, and named actions such as `merge` and `close` create no
 object. `readOptional` and `readRaw` are forms of `read`.
 
+One named action is for settings: `replace`. `update` keeps what the caller leaves out, and `replace` turns it off. GitHub decides which
+of the two an address has, and the name of the verb says so.
+
 ## References
 
 A reference holds only an address, so it needs no read:
@@ -165,6 +168,55 @@ paged lists, 153 have no filter, and those need no options class. They have only
 GitHub sends some lists inside an object with the total. Those return `PagedIterableWithTotal`, whose `readTotalCount()` sends a request
 of its own for one item. Other lists have no such method, because GitHub does not tell.
 
+## Settings that replace each other
+
+GitHub's request for branch protection replaces every setting. A method named `update` would turn off what the caller forgot:
+
+```java
+protection.replace(p -> p.enforceAdmins(true));                        // turns off everything else
+protection.requiredReviews().update(r -> r.requiredApprovals(2));      // changes only that
+protection.replace(protection.read().toOptions().allowDeletions(true));
+```
+
+- About 65 operations of GitHub are named "set" or "replace". They get this verb.
+- GitHub reads and writes these settings in different forms. `toOptions()` converts them, by hand.
+- `toOptions()` copies only the settings that this version of the library knows. If GitHub adds one, `replace` turns it off. A request
+  that merges in the library would have the same problem and hide it.
+- Two callers that read, change and replace at the same time overwrite each other. GitHub offers nothing against that.
+- Options can have options of their own: `p.requiredReviews(r -> r.requiredApprovals(2))`. The same class serves the part's own
+  `update`.
+
+## Lists with several types of item
+
+A timeline holds labels, comments, commits and more, and they share almost no fields. Each shape has a type:
+
+```java
+for (GHTimelineItem item : issue.timeline().list()) {
+    if (item instanceof GHTimelineComment comment) {
+        System.out.println(comment.getComment().getBody());
+    } else if (item instanceof GHTimelineLabelChange change) {
+        System.out.println(change.getActor().getLogin() + " " + change.getEvent() + " " + change.getLabelName());
+    }
+}
+```
+
+```text
+GHTimelineItem                the kind, which is all that every item has
+  GHTimelineEvent             + id, actor, time: also for every kind that the library does not know
+    GHTimelineLabelChange     + the label
+    ...
+  GHTimelineComment           holds a GHIssueComment, with its verbs
+  GHTimelineCommit            what Git knows: no actor and no id
+```
+
+- One class with every getter would break rule 5: most getters would return null for most items.
+- The classes are not `sealed`, and `getEvent()` is a `String`. GitHub sends kinds that its description does not have, such as `merged`
+  and `head_ref_force_pushed`.
+- A later version can give a kind its own subclass of `GHTimelineEvent`. Code that expects `GHTimelineEvent` still works.
+- Items have no address, so an item equals only itself.
+
+GitHub has two more such lists: the events of an issue, and the rules of a branch.
+
 ## Organizations
 
 `getOwner()` returns a `GHUserSummary` for users and organizations, because GitHub sends the same fields for both.
@@ -275,7 +327,7 @@ The base classes are public with package-private constructors. Public methods in
 ## What the POC covers
 
 Repository, pull request, issue, label, user, organization, commit and issue comment. Then the probes: file contents, releases with their
-assets, and workflow runs with attempts, jobs and logs. It sits beside the old API in `org.kohsuke.github`.
+assets, workflow runs with attempts, jobs and logs, branches with their protection, and the timeline of an issue. It sits beside the old API in `org.kohsuke.github`.
 
 New types whose final name is taken have a temporary `V2` suffix, such as `GHPullRequestV2`. The documents use the final names.
 
@@ -298,8 +350,14 @@ generator produce it.
 | Runs | GitHub accepts `cancel` and `rerun` and sends nothing | They return `void`. Read the run to see its status |
 | Runs | An attempt has the fields of a run, but another address and other verbs | `GHWorkflowRunAttempt`, a type of its own |
 | Runs | Starting a workflow returns a run only on new servers | Null on the others |
+| Protection | The request turns off what it leaves out | The verb `replace`, `toOptions()`, and `update` for the parts |
+| Protection | Settings inside settings | Options with options of their own |
+| Protection | GitHub sends no name and no branch, only an address | The endpoint comes from the whole address |
+| Protection | No check of an app means "any app" when reading, and "choose one" when writing | `toOptions()` sends -1, GitHub's number for any |
+| Timeline | Many types in one list, some undocumented | Subtypes, and a type for the rest |
+| Timeline | A comment in it is a whole object | `getComment()` returns a `GHIssueComment` |
 
-Still to do: branch protection, collaborators, the timeline of an issue, search, and two webhook payloads.
+Still to do: collaborators, search, and two webhook payloads.
 
 These came up and are not solved:
 
@@ -307,6 +365,8 @@ These came up and are not solved:
   repository when you create a fork. It breaks rule 7. The code is shared with the old API.
 - **An upload loads the whole file into memory.** This also comes from shared code.
 - **`GHWorkflowRun` and `GHWorkflowRunAttempt` have no common type.** `GHIssueOrPullRequest` is the example if callers need one.
+- **Teams and apps are only names** in a protection and in a timeline, until they have types.
+- **The writes of branch protection ran only against a fake server.**
 - **`check_suite`, `pull_requests` and `head_commit` of a run** need types for objects with a few fields or no address.
 - **The list of a directory calls a submodule a file.** `read()` gives the correct type.
 
@@ -320,8 +380,8 @@ candidates before that can have both.
 Every entity by hand is too much code: pull requests alone take 15 files and 1,121 lines. A generator is part of 2.0.
 [Its guide](generator.md) says how to use it.
 
-**Status, 2026-12-26:** it writes 158 files with 11,462 lines from a mapping of 1,582 lines. That is every class of this POC except the shared
-base classes and `GHIssueOrPullRequest`. It also writes the native-image lists.
+**Status, 2026-12-26:** it writes 208 files with 13,811 lines from a mapping of 1,949 lines. That is every class of this POC except the shared
+base classes, `GHIssueOrPullRequest` and `GHBranchProtectionCopy`. It also writes the native-image lists.
 
 It found problems that hand-written code hid: `GHIssueStateReason` lacked `DUPLICATE`, and GitHub's description gives no format for the
 avatar address of an organization.
@@ -348,7 +408,7 @@ This follows rc.9, which has the package move, Java 17 and unchecked exceptions.
 
 ## Open questions
 
-1. **Search and lists with several types of item** have no rule yet.
+1. **Search** has no rule yet.
 2. **Should ids be `String`?** They are `Long` now. No caller calculates with them. This must be final before 2.0.
 3. **Must 1.x and 2.x share one connection?** Jenkins plugins pass a `GitHub` to each other.
 
