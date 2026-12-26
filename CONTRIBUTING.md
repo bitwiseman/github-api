@@ -45,7 +45,7 @@ fails on a breaking change. To change a public method, add the new one and mark 
 
 ### Rules that tests enforce
 
-* `ArchTests` checks names, the use of Apache Commons, and case conversion. Use `EnumUtils` to convert between enums and
+* `ArchTests` checks names, assertions, the use of Apache Commons, and case conversion. Use `EnumUtils` to convert between enums and
   the values GitHub uses.
 * `AotIntegrationTest` fails if a new class is missing from the native image configuration. The failure message lists
   the class and the files to edit.
