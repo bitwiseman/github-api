@@ -133,7 +133,8 @@ repo.directory("docs").at("main").list();
 - `at` also takes a tag or a commit. Without it, GitHub uses the default branch.
 - `update` and `delete` are only on objects that GitHub sent, because GitHub requires the SHA of the content that they replace. A
   reference has no SHA. If someone changed the file in between, GitHub refuses the change.
-- Both return a `GHFileChange` with the new commit. A deletion has no file.
+- Both return a `GHFileChange` with the new commit. A deletion has no file. Returning only the file would lose the commit, and finding it
+  takes a request that can return a later commit of someone else.
 - GitHub uses one address for files and directories. `file(path).read()` on a directory throws an error that says so, and so does
   `directory(path).list()` on a file.
 
@@ -210,8 +211,9 @@ GHTimelineItem                the kind, which is all that every item has
 ```
 
 - One class with every getter would break rule 5: most getters would return null for most items.
-- The classes are not `sealed`, and `getEvent()` is a `String`. GitHub sends kinds that its description does not have, such as `merged`
-  and `head_ref_force_pushed`.
+- Callbacks such as `onComment(c -> ...)` need one method per type, and make it hard to stop early. They can come later, on top of this.
+- The classes are not `sealed`: a new subtype could break callers that match every type. `getEvent()` is a `String`, because GitHub sends kinds that its description
+  does not have, such as `merged` and `head_ref_force_pushed`.
 - A later version can give a kind its own subclass of `GHTimelineEvent`. Code that expects `GHTimelineEvent` still works.
 - Items have no address, so an item equals only itself.
 
