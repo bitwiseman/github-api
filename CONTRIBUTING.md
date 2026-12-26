@@ -36,6 +36,9 @@ method to `GitHubPackageAccess` that forwards to it. Do not make the member publ
 Do not add `internal` types to public or protected signatures of the public API. A few older classes have them, such as
 the `requester` field of `AbstractBuilder`.
 
+`GHCompare` implements `GitHubPage` on purpose. GitHub returns the whole comparison on every page of commits, so each page
+is a `GHCompare`. The API check does not cover `GitHubPage`, so a change to its methods can break callers of `GHCompare`.
+
 ### Keeping compatibility
 
 `mvn verify` runs [japicmp](https://siom79.github.io/japicmp/), which compares the public API with the last release and
