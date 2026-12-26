@@ -106,6 +106,17 @@ public abstract class GHOptions<S extends GHOptions<S>> implements Consumer<S> {
         return self();
     }
 
+    /** Adds to an object whose keys the caller chooses. The old object stays as it is, because a copy can share it. */
+    final S putInto(String name, String key, Object value) {
+        Map<Object, Object> entries = new LinkedHashMap<>();
+        if (values.get(name) instanceof Map<?, ?> old) {
+            entries.putAll(old);
+        }
+        entries.put(Objects.requireNonNull(key, "key"), Objects.requireNonNull(value, key));
+        values.put(name, Collections.unmodifiableMap(entries));
+        return self();
+    }
+
     @SuppressWarnings("unchecked")
     final S self() {
         return (S) this;

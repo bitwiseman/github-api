@@ -20,13 +20,23 @@ import java.util.stream.Stream;
  */
 final class OpenApi {
 
-    /** What an operation does. */
+    /**
+     * What an operation does. Some lists are inside an object, under the items key, and some schemas are arrays.
+     */
     record Operation(
         String method,
         String path,
         String documentation,
         boolean list,
-        List<String> schemas) {
+        String itemsKey,
+        List<String> schemas,
+        List<String> arrays) {
+
+        /** Tells whether the answer can be one of the schemas, or a list of them. */
+        boolean returns(List<String> expected, boolean asList) {
+            return schemas.stream().anyMatch(expected::contains) && list == asList
+                    || asList && arrays.stream().anyMatch(expected::contains);
+        }
     }
 
     private static final Set<String> PAGING = Set.of("page", "per_page");
@@ -40,6 +50,15 @@ final class OpenApi {
                 .findFirst()
                 .orElse(MissingNode.getInstance());
         JsonNode schema = resolve(full, response).at("/content/application~1json/schema");
+        List<String> lists = toMap(schema.path("properties")).entrySet()
+                .stream()
+                .filter(e -> e.getValue().has("items"))
+                .map(Map.Entry::getKey)
+                .toList();
+        if (schema.at("/properties/total_count").isObject() && lists.size() == 1) {
+            result.put("itemsKey", lists.get(0));
+            schema = schema.path("properties").get(lists.get(0));
+        }
         result.put("list", schema.has("items"));
         ArrayNode names = result.putArray("schemas");
         JsonNode item = schema.has("items") ? schema.get("items") : schema;
@@ -47,9 +66,18 @@ final class OpenApi {
         for (String combination : List.of("allOf", "oneOf", "anyOf")) {
             item.path(combination).forEach(candidates::add);
         }
-        candidates.stream()
-                .filter(candidate -> candidate.has("$ref"))
-                .forEach(candidate -> names.add(candidate.get("$ref").asText().replaceAll(".*/", "")));
+        List<String> arrays = new ArrayList<>();
+        candidates.stream().filter(candidate -> candidate.has("$ref")).forEach(candidate -> {
+            String name = candidate.get("$ref").asText().replaceAll(".*/", "");
+            if (resolve(full, candidate).has("items")) {
+                arrays.add(name);
+            } else {
+                names.add(name);
+            }
+        });
+        if (!arrays.isEmpty()) {
+            arrays.forEach(result.putArray("arrays")::add);
+        }
     }
 
     private static void addValues(JsonNode full, JsonNode operation, ObjectNode result) {
@@ -148,8 +176,10 @@ final class OpenApi {
         ObjectNode schemas = result.putObject("schemas");
         Set<String> names = new TreeSet<>();
         mapping.types().values().forEach(t -> t.schemas().forEach(s -> names.add(s.split("/")[0])));
-        names.forEach(
-                name -> schemas.set(name, properties(full, require(full.at("/components/schemas/" + name), name))));
+        names.forEach(name -> {
+            JsonNode schema = require(full.at("/components/schemas/" + name), name);
+            schemas.set(name, properties(full, schema.has("items") ? schema.get("items") : schema));
+        });
         mapping.types()
                 .values()
                 .forEach(t -> t.schemas()
@@ -160,9 +190,15 @@ final class OpenApi {
         Set<String> ids = new TreeSet<>();
         mapping.options().values().forEach(o -> ids.addAll(o.operations()));
         mapping.references().values().forEach(r -> {
-            ids.addAll(Stream.of(r.read(), r.update(), r.delete()).filter(Objects::nonNull).toList());
+            ids.addAll(Stream.of(r.reader(), r.update(), r.delete()).filter(Objects::nonNull).toList());
+            if (r.raw() != null) {
+                ids.add(r.raw().operation());
+            }
             r.actions().values().stream().map(Mapping.Action::operation).filter(Objects::nonNull).forEach(ids::add);
         });
+        mapping.types()
+                .values()
+                .forEach(t -> t.actions().values().stream().map(Mapping.Action::operation).forEach(ids::add));
         mapping.collections().values().forEach(c -> {
             ids.add(c.list().operation());
             Stream.of(c.add(), c.remove()).filter(Objects::nonNull).forEach(change -> ids.add(change.operation()));
@@ -192,7 +228,8 @@ final class OpenApi {
         String[] path = schema.split("/");
         JsonNode fields = require(data.path("schemas").path(path[0]), schema);
         for (int i = 1; i < path.length; i++) {
-            fields = require(fields.path(path[i]).path("properties"), schema);
+            JsonNode field = fields.path(path[i]);
+            fields = require((field.has("items") ? field.get("items") : field).path("properties"), schema);
         }
         return toMap(fields);
     }
@@ -205,11 +242,15 @@ final class OpenApi {
         }
         List<String> schemas = new ArrayList<>();
         operation.get("schemas").forEach(schema -> schemas.add(schema.asText()));
+        List<String> arrays = new ArrayList<>();
+        operation.path("arrays").forEach(schema -> arrays.add(schema.asText()));
         return new Operation(operation.get("method").asText(),
                 operation.get("path").asText(),
                 operation.get("documentation").asText(),
                 operation.get("list").asBoolean(),
-                schemas);
+                operation.path("itemsKey").asText(null),
+                schemas,
+                arrays);
     }
 
     Set<String> required(String operation) {

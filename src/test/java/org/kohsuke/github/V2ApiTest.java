@@ -3,6 +3,7 @@ package org.kohsuke.github;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import org.apache.commons.io.IOUtils;
 import org.hamcrest.Matcher;
 import org.junit.Assert;
@@ -10,6 +11,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.kohsuke.github.connector.GitHubConnectorRequest;
 import org.kohsuke.github.connector.GitHubConnectorResponse;
+import org.kohsuke.github.function.InputStreamFunction;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -28,6 +30,7 @@ import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.Assert.assertThrows;
 
 /**
  * Checks the 2.x API: which requests each call sends, and what the caller gets back.
@@ -77,14 +80,27 @@ public class V2ApiTest {
             + "/repos/o/r/issues/comments/9','html_url':'https://github.com/o/r/pull/5#issuecomment-9',"
             + "'body':'Thanks','user':" + BOT + ",'created_at':'2026-01-02T03:04:05Z'}";
 
+    private static final String FILE = "'type':'file','size':5,'name':'a b.txt','path':'src/a b.txt','sha':'old',"
+            + "'url':'" + API
+            + "/repos/o/r/contents/src/a%20b.txt?ref=main','html_url':'https://github.com/o/r/blob/x'";
+
+    private static final String CHANGE = "{'content':{" + FILE.replace("'old'", "'new'")
+            + "},'commit':{'sha':'c1','message':'Fix','html_url':'https://github.com/o/r/commit/c1'}}";
+
+    private static final String RELEASE = "{'id':5,'tag_name':'v1/a','url':'" + API
+            + "/repos/o/r/releases/5','assets':[{'id':7,'name':'app.jar','url':'" + API
+            + "/repos/o/r/releases/assets/7'}]}";
+
+    private static String run(int attempt) {
+        return "{'id':8,'run_attempt':" + attempt + ",'status':'completed','conclusion':'startup_failure','url':'" + API
+                + "/repos/o/r/actions/runs/8'}";
+    }
     private static Matcher<Iterable<? extends String>> sent(String... expected) {
         return contains(Stream.of(expected).map(V2ApiTest::sortKeys).toArray(String[]::new));
     }
-
     private static Matcher<String> sentOne(String expected) {
         return is(sortKeys(expected));
     }
-
     /** The order of keys in a request body means nothing. */
     private static String sortKeys(String request) {
         int body = request.indexOf(" {");
@@ -92,19 +108,37 @@ public class V2ApiTest {
             return request;
         }
         try {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
             return request.substring(0, body + 1)
                     + mapper.writeValueAsString(mapper.readValue(request.substring(body), TreeMap.class));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
-
     private final Map<String, String> answers = new HashMap<>();
     private final Map<String, Integer> statuses = new HashMap<>();
+
+    private final List<String> accepts = new ArrayList<>();
+
+    private final Map<String, String> contentTypes = new HashMap<>();
     private final List<String> requests = new ArrayList<>();
+
     private GitHub gitHub;
+
     private GHRepositoryV2 repository;
+
+    /** GitHub accepts some requests without saying what changed. */
+    @Test
+    public void actionsWithoutAnswer() {
+        answers.put("POST /repos/o/r/actions/runs/8/cancel", "{}");
+        answers.put("POST /repos/o/r/actions/runs/8/rerun", "{}");
+        repository.workflowRun(8).cancel();
+        repository.workflowRun(8).rerun(r -> r.debugLogging(true));
+        assertThat(requests,
+                sent("POST /repos/o/r/actions/runs/8/cancel {}",
+                        "POST /repos/o/r/actions/runs/8/rerun {\"enable_debug_logging\":true}"));
+        assertThrows(GHNotFoundException.class, () -> repository.workflowRun(9).cancel());
+    }
 
     /** One request is enough to act on something whose address the caller knows. */
     @Test
@@ -137,6 +171,20 @@ public class V2ApiTest {
                         "GET /repos/o/r/issues/comments/9",
                         "PATCH /repos/o/r/issues/comments/9 {\"body\":\"Thank you\"}",
                         "DELETE /repos/o/r/issues/comments/9"));
+    }
+
+    /** An attempt has the same fields as its run, but it is another object with another address. */
+    @Test
+    public void attemptsAreNotRuns() {
+        answers.put("GET /repos/o/r/actions/runs/8", run(2));
+        answers.put("GET /repos/o/r/actions/runs/8/attempts/1", run(1));
+        GHWorkflowRunV2 run = repository.workflowRun(8).read();
+        GHWorkflowRunAttempt first = run.attempt(1).read();
+        assertThat(run.getConclusion(), is(GHWorkflowConclusion.STARTUP_FAILURE));
+        assertThat(first, not((Object) run));
+        assertThat(first, equalTo(run.attempt(1)));
+        assertThat("still the first attempt", first.read().getRunAttempt(), is(1));
+        assertThat(run.read().getRunAttempt(), is(2));
     }
 
     /** GitHub does not escape the brackets in bot names, and {@link URI} rejects them. */
@@ -207,13 +255,17 @@ public class V2ApiTest {
     @Before
     public void connect() throws IOException {
         gitHub = new GitHubBuilder().withConnector((GitHubConnectorRequest request) -> {
-            String line = request.method() + " " + request.url().toString().substring(API.length());
+            String line = request.method() + " " + request.url().toString().replaceFirst("^" + API, "");
+            accepts.add(request.header("Accept"));
             String body = request.hasBody() ? IOUtils.toString(request.body(), StandardCharsets.UTF_8) : "";
             requests.add(sortKeys((line + " " + body).trim()));
             String answer = answers.get(line);
             Map<String, List<String>> headers = new HashMap<>();
             if (answers.containsKey("next of " + line)) {
                 headers.put("Link", List.of("<" + API + answers.get("next of " + line) + ">; rel=\"next\""));
+            }
+            if (contentTypes.containsKey(line)) {
+                headers.put("Content-Type", List.of(contentTypes.get(line)));
             }
             int status = answer == null ? statuses.getOrDefault(line, 404) : answer.isEmpty() ? 204 : 200;
             return new Response(request,
@@ -248,6 +300,28 @@ public class V2ApiTest {
                         "POST /repos/o/r/pulls {\"draft\":true,\"body\":\"Why\",\"maintainer_can_modify\":false,"
                                 + "\"title\":\"Fix\",\"head\":\"fix\",\"base\":\"main\"}",
                         "POST /user/repos {\"auto_init\":true,\"description\":\"d\",\"private\":true,\"name\":\"r\"}"));
+    }
+
+    /** The caller chooses the names of the inputs. Adding one does not change options that were copied before. */
+    @Test
+    public void dispatches() {
+        String line = "POST /repos/o/r/actions/workflows/ci.yml/dispatches";
+        answers.put(line, "{'workflow_run_id':8,'html_url':'https://github.com/o/r/actions/runs/8'}");
+        GHWorkflowDispatchOptions base = new GHWorkflowDispatchOptions().input("level", "debug");
+        GHWorkflowDispatchOptions copy = new GHWorkflowDispatchOptions();
+        base.accept(copy);
+        copy.input("size", "2");
+        GHWorkflowDispatch dispatch = repository.workflow("ci.yml").dispatch("main", copy);
+        assertThat(dispatch.getRunId(), is(8L));
+        repository.workflow("ci.yml").dispatch("main", base);
+        assertThat(requests,
+                sent(line
+                        + " {\"ref\":\"main\",\"return_run_details\":true,\"inputs\":{\"level\":\"debug\",\"size\":\"2\"}}",
+                        line + " {\"ref\":\"main\",\"return_run_details\":true,\"inputs\":{\"level\":\"debug\"}}"));
+
+        answers.put(line, "");
+        assertThat("old servers", repository.workflow("ci.yml").dispatch("main"), nullValue());
+        assertThat(repository.workflow("ci.yml"), not(repository.workflow(3)));
     }
 
     /**
@@ -295,6 +369,83 @@ public class V2ApiTest {
         assertThat(GHEndpoint.convert(new HttpException(409, "Conflict", "x", null)).getClass(),
                 is((Object) HttpExceptionV2.class));
         assertThat(GHEndpoint.convert(new IOException("dropped")).getClass(), is((Object) GHException.class));
+    }
+
+    /** GitHub answers for a file and for a directory at the same address. */
+    @Test
+    public void filesAndDirectories() {
+        answers.put("GET /repos/o/r/contents",
+                "[{" + FILE + "},{'type':'dir','path':'src','url':'" + API + "/repos/o/r/contents/src?ref=main'}]");
+        answers.put("GET /repos/o/r/contents/src?ref=main", "[{" + FILE + "}]");
+        answers.put("GET /repos/o/r/contents/a.txt", "{" + FILE + ",'encoding':'none','content':''}");
+        List<GHFileSummary> files = repository.files().list().toList();
+        GHFileSummary directory = files.get(1);
+        assertThat(directory.getType(), is(GHFileType.DIR));
+        assertThat(directory.directory().list().toList(), contains(files.get(0)));
+        assertThat("too large", repository.file("a.txt").read().getContent(), nullValue());
+
+        String object = "/contents/src?ref=main holds a list, not one object";
+        assertThat(assertThrows(GHException.class, directory::read).getMessage(), containsString(object));
+        assertThat(assertThrows(GHException.class, directory::readOptional).getMessage(), containsString(object));
+        assertThat(assertThrows(GHException.class, () -> repository.directory("a.txt").list().toList()).getMessage(),
+                containsString("/contents/a.txt holds one object, not a list"));
+        contentTypes.put("GET /repos/o/r/contents/src?ref=main", "application/json; charset=utf-8");
+        assertThat("GitHub sends the list as JSON, which no caller wants as the bytes of a file",
+                assertThrows(GHException.class, () -> directory.readRaw(InputStream::readAllBytes)).getMessage(),
+                is("/repos/o/r/contents/src?ref=main is not a file"));
+    }
+
+    /** A new file has an address below its directory. Without a branch, GitHub uses the default one. */
+    @Test
+    public void filesAreCreated() {
+        answers.put("PUT /repos/o/r/contents/b.txt", CHANGE);
+        answers.put("PUT /repos/o/r/contents/src/x/b.txt", CHANGE);
+        repository.files().create("b.txt", "Add", new byte[0]);
+        repository.directory("src").at("dev").create("x/b.txt", "Add", new byte[]{ 1 });
+        assertThat(requests,
+                sent("PUT /repos/o/r/contents/b.txt {\"message\":\"Add\",\"content\":\"\"}",
+                        "PUT /repos/o/r/contents/src/x/b.txt {\"branch\":\"dev\",\"message\":\"Add\",\"content\":\"AQ==\"}"));
+    }
+
+    /** A file has a branch, and GitHub needs the SHA of the old content to change it. */
+    @Test
+    public void filesChange() {
+        String path = "/repos/o/r/contents/src/a%20b.txt";
+        answers.put("GET " + path + "?ref=main", "{" + FILE + ",'encoding':'base64','content':'aGVs\\nbG8='}");
+        answers.put("PUT " + path, CHANGE);
+        answers.put("DELETE " + path, "{'content':null,'commit':{'sha':'c2'}}");
+        GHFile file = repository.file("src/a b.txt").at("main").read();
+        assertThat(file.getContent(), is("hello".getBytes(StandardCharsets.UTF_8)));
+        assertThat(file.getType(), is(GHFileType.FILE));
+        assertThat(file, equalTo(repository.file("src/a b.txt").at("main")));
+        assertThat("no branch is not the same as its name today", file, not(repository.file("src/a b.txt")));
+        requests.clear();
+
+        GHFileChange change = file.update("Fix", "bye".getBytes(StandardCharsets.UTF_8), u -> u.author("A", "a@b.c"));
+        assertThat(change.getCommitSha(), is("c1"));
+        assertThat(change.getFile(), equalTo(file));
+        assertThat(file.getSha(), is("old"));
+        assertThat(change.getFile().delete("Remove").getFile(), nullValue());
+        assertThat(requests,
+                sent("PUT " + path + " {\"branch\":\"main\",\"message\":\"Fix\",\"content\":\"Ynll\",\"sha\":\"old\","
+                        + "\"author\":{\"email\":\"a@b.c\",\"name\":\"A\"}}",
+                        "DELETE " + path + " {\"branch\":\"main\",\"message\":\"Remove\",\"sha\":\"new\"}"));
+    }
+
+    /** GitHub encodes most characters in the addresses that it sends, but not brackets. */
+    @Test
+    public void filesWithSpecialCharacters() {
+        String url = "/repos/o/r/contents/a[1]%20%23%C3%BC.txt?ref=x/y%23z";
+        String encoded = url.replace("[1]", "%5B1%5D");
+        answers.put("GET /repos/o/r/contents?ref=x%2Fy%23z",
+                "[{'type':'file','path':'a[1] #ü.txt','url':'" + API + url + "'}]");
+        GHFileSummary file = repository.files().at("x/y#z").list().toList().get(0);
+        assertThat(file, equalTo(repository.file("a[1] #\u00fc.txt").at("x/y#z")));
+        answers.put(encoded.replaceFirst("^", "GET "),
+                "{'type':'file','path':'a[1] #ü.txt','url':'" + API + url + "'}");
+        answers.put(encoded.replaceFirst("^", "GET ").replace("x/y", "x%2Fy"),
+                "{'type':'file','path':'a[1] #ü.txt','url':'" + API + url + "'}");
+        assertThat(file.read(), equalTo(file));
     }
 
     /** A name that GitHub cannot have fails before any request. */
@@ -442,6 +593,27 @@ public class V2ApiTest {
         assertThat(requests, sent("GET /repos/o/r/pulls", filtered, filtered));
     }
 
+    /** Some lists are inside an object with the total. Only those can tell the total, with a request of their own. */
+    @Test
+    public void listsWithTotal() {
+        String runs = "GET /repos/o/r/actions/runs?branch=main";
+        answers.put(runs, "{'total_count':2,'workflow_runs':[" + run(1) + "]}");
+        answers.put("next of " + runs, "/repos/o/r/actions/runs?branch=main&page=2");
+        answers.put(runs + "&page=2", "{'total_count':2,'workflow_runs':[" + run(1) + "]}");
+        answers.put(runs + "&per_page=1", "{'total_count':1234,'workflow_runs':[" + run(1) + "]}");
+        answers.put(runs + "&per_page=50", "{'total_count':0,'workflow_runs':[]}");
+        PagedIterableWithTotal<GHWorkflowRunV2> list = repository.workflowRuns().list(q -> q.branch("main"));
+        assertThat(requests, empty());
+        assertThat(list.toList(), hasSize(2));
+        assertThat(list.readTotalCount(), is(1234L));
+        assertThat(list.pageSize(50).toList(), empty());
+        assertThat(list.pageSize(50).readTotalCount(), is(1234L));
+        assertThat(requests, hasSize(5));
+        assertThat(PagedIterableWithTotal.of(List.of("a", "b")).readTotalCount(), is(2L));
+        assertThrows(IllegalArgumentException.class, () -> list.pageSize(101));
+        assertThrows(GHNotFoundException.class, () -> repository.workflow("none.yml").runs().list().readTotalCount());
+    }
+
     /**
      * Null means that GitHub did not send the field. An empty list is a value that GitHub sent.
      *
@@ -577,7 +749,6 @@ public class V2ApiTest {
         assertThat(labels.toList(), hasSize(2));
         assertThat(requests, hasSize(3));
     }
-
     /** Pull request actions work on a summary, and labels go through the issue. */
     @Test
     public void pullRequestActions() {
@@ -618,7 +789,6 @@ public class V2ApiTest {
                         "GET /repos/o/r/pulls/5/commits",
                         "PATCH /repos/o/r/pulls/5 {\"title\":\"T\",\"body\":null,\"base\":\"dev\"}"));
     }
-
     /** One query serves many repositories, and can grow without changing the original. */
     @Test
     public void queriesCombine() {
@@ -634,6 +804,30 @@ public class V2ApiTest {
 
         assertThat(query, equalTo(new GHPullRequestQuery().head("fix")));
         assertThat(requests, contains(fix, fix + "&base=main", "GET /repos/o/r/pulls?head=fork%3Afix"));
+    }
+
+    /** The same address gives the object or its bytes. Errors have a status, and the reader does not run. */
+    @Test
+    public void rawReads() {
+        answers.put("GET /repos/o/r/contents/a.txt?ref=v1", "raw file");
+        answers.put("GET /repos/o/r/releases/assets/7", "raw asset");
+        answers.put("GET /repos/o/r/actions/runs/8/logs", "zip");
+        answers.put("GET /repos/o/r/actions/jobs/9/logs", "log");
+        InputStreamFunction<String> text = in -> IOUtils.toString(in, StandardCharsets.UTF_8);
+        accepts.clear();
+        assertThat(repository.file("a.txt").at("v1").readRaw(text), is("raw file"));
+        assertThat(repository.release(5).asset(7).readRaw(text), is("raw asset"));
+        assertThat(repository.workflowRun(8).logs().readRaw(text), is("zip"));
+        assertThat(repository.workflowJob(9).logs().readRaw(text), is("log"));
+        assertThat(accepts.subList(0, 2), contains("application/vnd.github.raw+json", "application/octet-stream"));
+
+        InputStreamFunction<String> never = in -> {
+            throw new AssertionError("no bytes to read");
+        };
+        assertThrows(GHNotFoundException.class, () -> repository.file("none").readRaw(never));
+        assertThat(assertThrows(GHException.class, () -> repository.release(5).asset(7).readRaw(in -> {
+            throw new IOException("disk full");
+        })).getMessage(), containsString("disk full"));
     }
 
     /** A listed pull request has no line counts. Reading the full one is a visible request. */
@@ -676,6 +870,21 @@ public class V2ApiTest {
                     () -> repository.issue(number).readOptional());
             assertThat(e, not(instanceOf(GHNotFoundException.class)));
         }
+    }
+
+    /** GitHub finds one release in three ways, and sends the address by id for all of them. */
+    @Test
+    public void releaseAddresses() {
+        answers.put("GET /repos/o/r/releases/latest", RELEASE);
+        answers.put("GET /repos/o/r/releases/tags/v1/a", RELEASE);
+        answers.put("DELETE /repos/o/r/releases/5", "");
+        GHReleaseV2 latest = repository.latestRelease().read();
+        assertThat(latest, equalTo(repository.release(5)));
+        assertThat(repository.releaseByTag("v1/a").read(), equalTo(latest));
+        assertThat(repository.releaseByTag("none").readOptional().isPresent(), is(false));
+        assertThat(latest.getAssets(), contains(latest.asset(7)));
+        latest.delete();
+        assertThat(requests.get(requests.size() - 1), is("DELETE /repos/o/r/releases/5"));
     }
 
     /** Repositories of a user and of the authenticated user, and changes to one repository. */
@@ -807,5 +1016,25 @@ public class V2ApiTest {
                 sentOne("PATCH /repos/o/r/labels/kind/bug {\"color\":\"00ff00\",\"description\":null}"));
         assertThat(requests.get(2),
                 sentOne("PATCH /repos/o/r/labels/kind/bug {\"new_name\":\"bug\",\"description\":\"A bug\"}"));
+    }
+
+    /** Uploads go to another host, which depends on the server. */
+    @Test
+    public void uploads() {
+        String line = "POST https://uploads.github.com/repos/o/r/releases/5/assets?name=a+b%26c.jar&label=App";
+        answers.put(line.replace("name=a+b%26c.jar&label=App", "label=App&name=a+b%26c.jar"),
+                "{'id':7,'name':'a b&c.jar','url':'" + API + "/repos/o/r/releases/assets/7'}");
+        GHReleaseAsset asset = repository.release(5)
+                .assets()
+                .create("a b&c.jar",
+                        "application/java-archive",
+                        new ByteArrayInputStream("jar".getBytes(StandardCharsets.UTF_8)),
+                        c -> c.label("App"));
+        assertThat(asset, equalTo(repository.release(5).asset(7)));
+        assertThat(requests.get(0), endsWith("name=a+b%26c.jar jar"));
+        assertThat(GHEndpoint.uploadUrl("https://api.github.com"), is("https://uploads.github.com"));
+        assertThat(GHEndpoint.uploadUrl("https://api.octo.ghe.com"), is("https://uploads.octo.ghe.com"));
+        assertThat(GHEndpoint.uploadUrl("https://git.example.com/api/v3"), is("https://git.example.com/api/uploads"));
+        assertThat(GHEndpoint.uploadUrl("http://localhost:8080"), is("http://localhost:8080"));
     }
 }

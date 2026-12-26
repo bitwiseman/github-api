@@ -3,6 +3,7 @@ package org.kohsuke.github;
 import com.fasterxml.jackson.annotation.JsonValue;
 
 import java.net.URI;
+import java.util.Base64;
 import java.util.List;
 import java.util.function.Function;
 
@@ -16,6 +17,16 @@ import javax.annotation.CheckForNull;
  * either.
  */
 public abstract class GHReference {
+
+    /**
+     * Decodes the content of a file.
+     *
+     * @return the bytes, or null if GitHub left them out
+     */
+    @CheckForNull
+    static byte[] decode(String encoding, String content) {
+        return "base64".equals(encoding) && content != null ? Base64.getMimeDecoder().decode(content) : null;
+    }
 
     /** Applies a function unless the value is missing. */
     static <A, B> B get(A value, Function<? super A, ? extends B> function) {

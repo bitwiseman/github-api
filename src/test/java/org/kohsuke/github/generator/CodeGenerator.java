@@ -60,8 +60,9 @@ final class CodeGenerator {
                         field.getValue(),
                         schemas.get(0).get(field.getKey()),
                         new Expression(variable + "." + component(field.getKey(), field.getValue()) + "()", false),
-                        inherited.contains(field.getKey())));
+                        type.implemented() != null && inherited.contains(field.getKey())));
             }
+            source.putAll(verbs(name).actions(type));
         }
 
         /** Adds the getters of a field and returns its record component. */
@@ -146,6 +147,9 @@ final class CodeGenerator {
                 String client = isReference() ? "root(), " : "root, ";
                 expression = prefix + (path.list() ? "map(" : "get(") + expression + ", value -> new " + result + "("
                         + (needsClient(other) ? client : "") + "value))";
+            } else if ("bytes".equals(target)) {
+                result = "byte[]";
+                expression = prefix + "decode(" + variable + ".encoding(), " + expression + ")";
             } else if ("Instant".equals(target)) {
                 stored = target;
                 result = target;
@@ -259,11 +263,14 @@ final class CodeGenerator {
                     "com.fasterxml.jackson.annotation.JsonCreator",
                     "com.fasterxml.jackson.annotation.JsonProperty",
                     "com.fasterxml.jackson.annotation.JsonUnwrapped",
+                    "org.kohsuke.github.function.InputStreamFunction",
                     "org.kohsuke.github.internal.EnumUtils"),
-            List.of("java.net.URI",
+            List.of("java.io.InputStream",
+                    "java.net.URI",
                     "java.time.Instant",
                     "java.util.Collections",
                     "java.util.List",
+                    "java.util.Map",
                     "java.util.Optional",
                     "java.util.function.Consumer"),
             List.of("javax.annotation.CheckForNull"));
@@ -309,10 +316,6 @@ final class CodeGenerator {
                 addMissing(prefix + key + ".", field.fields(), OpenApi.toMap(object.path("properties")), missing);
             }
         });
-    }
-
-    private static String camel(String name) {
-        return Pattern.compile("_(\\w)").matcher(name).replaceAll(m -> m.group(1).toUpperCase(Locale.ROOT));
     }
 
     private static String capitalize(String name) {
@@ -397,6 +400,10 @@ final class CodeGenerator {
         return values.stream().anyMatch(value -> value.contains("_")) ? "toSnakeCase(?)" : "?";
     }
 
+    static String camel(String name) {
+        return Pattern.compile("_(\\w)").matcher(name).replaceAll(m -> m.group(1).toUpperCase(Locale.ROOT));
+    }
+
     static CodeGenerator fromRepository() throws IOException {
         return new CodeGenerator(new OpenApi(new ObjectMapper().readTree(EXTRACT.toFile())),
                 Mapping.parse(Files.readString(MAPPING)));
@@ -464,9 +471,10 @@ final class CodeGenerator {
                 .filter(group -> !group.isEmpty())
                 .map(group -> group + "\n")
                 .collect(Collectors.joining());
-        if (files.put(temporary(name),
-                HEADER + "package " + (isRecord ? RECORDS : PACKAGE) + ";\n\n" + imports + source) != null) {
-            throw problem(name, "generated twice");
+        String text = HEADER + "package " + (isRecord ? RECORDS : PACKAGE) + ";\n\n" + imports + source;
+        String previous = files.put(temporary(name), text);
+        if (previous != null && !previous.equals(text)) {
+            throw problem(name, "generated twice, with different content");
         }
     }
 
@@ -486,6 +494,10 @@ final class CodeGenerator {
             }
         }
         String method = value.name() == null ? camel(key) : value.name();
+        if (value.map() || !value.parts().isEmpty()) {
+            methods.put(method, objectOption(temporary(owner), method, key, value));
+            return;
+        }
         String param = value.param() == null ? method : value.param();
         String type;
         String expression = param;
@@ -564,8 +576,10 @@ final class CodeGenerator {
     private Map<String, Boolean> classNames() throws IOException {
         Map<String, Boolean> names = new TreeMap<>();
         for (Map.Entry<String, String> file : generate().entrySet()) {
-            Matcher matcher = Pattern.compile("(?m)^(?:public )?(class|record|enum) (\\w+)").matcher(file.getValue());
-            boolean mapped = file.getValue().contains("Record") || file.getKey().endsWith("Reference");
+            Matcher matcher = Pattern.compile("(?m)^(?:public |final )?(class|record|enum) (\\w+)")
+                    .matcher(file.getValue());
+            boolean mapped = file.getValue().contains("Record") || file.getKey().endsWith("Reference")
+                    || file.getValue().contains(" extends GHPage<");
             while (matcher.find()) {
                 boolean nested = !matcher.group(2).equals(file.getKey());
                 names.put(packageOf(file.getValue()) + "." + file.getKey() + (nested ? "$" + matcher.group(2) : ""),
@@ -616,15 +630,22 @@ final class CodeGenerator {
         return fields;
     }
 
-    /** Tells whether a type holds the client: every reference does, and a part that contains other objects. */
-    private boolean needsClient(Mapping.Type type) {
-        return !type.isPart() || type.fields().entrySet().stream().anyMatch(field -> {
-            JsonNode schema = openApi.fields(type.schemas().get(0)).get(field.getKey());
-            String target = field.getValue().type() != null
-                    ? field.getValue().type()
-                    : schema == null ? null : referenced(schema.has("items") ? schema.get("items") : schema);
-            return mapping.types().containsKey(String.valueOf(target)) && needsClient(type(target));
-        });
+    /** Generates an option whose value is an object: with names that GitHub sets, or with a key from the caller. */
+    private String objectOption(String type, String method, String key, Mapping.Value value) {
+        Set<String> names = value.parts().keySet();
+        if (value.map() && !List.copyOf(names).equals(List.of("key", "value"))) {
+            throw problem(type, key + " needs texts for key and value");
+        }
+        List<String> tags = new ArrayList<>();
+        value.parts().forEach((name, text) -> tags.add("@param " + name + "\n           " + text));
+        tags.add("@return these options");
+        String signature = names.stream().map(n -> "String " + n).collect(Collectors.joining(", "));
+        String entries = names.stream().map(n -> "\"" + n + "\", " + n).collect(Collectors.joining(", "));
+        String expression = value.map()
+                ? "putInto(\"" + key + "\", key, value)"
+                : "put(\"" + key + "\", Map.of(" + entries + "))";
+        return javadoc(value.doc(), tags.toArray(new String[0])) + "public " + type + " " + method + "(" + signature
+                + ") {\nreturn " + expression + ";\n}\n";
     }
 
     private String optionsSource(String name, Mapping.Options options) throws IOException {
@@ -705,8 +726,23 @@ final class CodeGenerator {
         }
         for (Map.Entry<String, Mapping.Collection> entry : mapping.collections().entrySet()) {
             add(files, entry.getKey(), verbs(entry.getKey()).collection(entry.getValue()));
+            String page = verbs(entry.getKey()).page(entry.getValue());
+            if (page != null) {
+                add(files, entry.getValue().item() + "Page", page);
+            }
         }
         return files;
+    }
+
+    /** Tells whether a type holds the client: every reference does, and a part that contains other objects. */
+    boolean needsClient(Mapping.Type type) {
+        return !type.isPart() || type.fields().entrySet().stream().anyMatch(field -> {
+            JsonNode schema = openApi.fields(type.schemas().get(0)).get(field.getKey());
+            String target = field.getValue().type() != null
+                    ? field.getValue().type()
+                    : schema == null ? null : referenced(schema.has("items") ? schema.get("items") : schema);
+            return mapping.types().containsKey(String.valueOf(target)) && needsClient(type(target));
+        });
     }
 
     /** Replaces the generated classes in the list of classes that need no reflection. */

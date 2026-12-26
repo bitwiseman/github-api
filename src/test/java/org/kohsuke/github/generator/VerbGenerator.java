@@ -2,10 +2,12 @@ package org.kohsuke.github.generator;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Generates references and collections: the classes that have the verbs. Each verb names an operation, and GitHub's
@@ -13,10 +15,41 @@ import java.util.stream.Collectors;
  */
 final class VerbGenerator {
 
+    /** A parameter that the caller has to give. The JSON name is not always a Java name. */
+    private record Param(
+        String type,
+        String json,
+        String doc) {
+
+        /** Reads {@code name} or {@code byte[] content}. */
+        static Param of(String declaration, String doc) {
+            int space = declaration.indexOf(' ');
+            return new Param(space < 0 ? "String" : declaration.substring(0, space),
+                    declaration.substring(space + 1),
+                    doc);
+        }
+
+        String declaration() {
+            return type + " " + java();
+        }
+
+        String java() {
+            return CodeGenerator.camel(json);
+        }
+
+        String put() {
+            return ".put(\"" + json + "\", " + java() + ")";
+        }
+    }
+
     private static final String PAGES = " The first request goes out when you read the first item, and each page loads when you reach it.";
 
     private static String param(String name, String text) {
         return "@param " + name + "\n           " + text;
+    }
+
+    private static List<Param> params(Map<String, String> params) {
+        return params.entrySet().stream().map(e -> Param.of(e.getKey(), e.getValue())).toList();
     }
 
     private final CodeGenerator generator;
@@ -41,45 +74,109 @@ final class VerbGenerator {
                     "@return " + what + " after the change. This instance stays as it is.");
             return;
         }
-        operation(spec.operation(), "put", path + "/" + action, spec.type(), false);
-        String result = java(spec.type());
+        OpenApi.Operation operation = operation(spec.operation(), null, null, spec.type(), false);
+        String below = operation.path().equals(path) ? "" : operation.path().replace(path + "/", "");
+        if (below.contains("{") || operation.path().equals(below)) {
+            throw problem(spec.operation() + " has path " + operation.path() + ", which is not an action of " + path);
+        }
+        if (spec.type() == null && !Set.of("empty-object").containsAll(operation.schemas())) {
+            throw problem(spec.operation() + " returns " + operation.schemas() + ", so " + action + " needs a type");
+        }
+        Set<String> required = openApi.required(spec.operation());
+        List<Param> params = params(spec.params());
+        Set<String> sent = Stream.concat(params.stream().map(Param::json), spec.sends().keySet().stream())
+                .collect(Collectors.toSet());
+        if (!sent.containsAll(required)) {
+            throw problem(spec.operation() + " requires " + required);
+        }
+        String result = spec.type() == null ? "void" : java(spec.type());
+        String keyword = spec.type() == null ? "" : "return ";
+        String signature = params.stream().map(Param::declaration).collect(Collectors.joining(", "));
+        String doc = spec.doc() + " Sends one request.";
+        List<String> tags = new ArrayList<>(params.stream().map(p -> param(p.java(), p.doc())).toList());
+        List<String> last = new ArrayList<>();
+        if (spec.type() != null) {
+            last.add("@return " + spec.returns() + (spec.nullWhen() == null ? "" : ", or null if " + spec.nullWhen()));
+        }
+        last.add(see(spec.operation()));
+        String puts = params.stream().map(Param::put).collect(Collectors.joining())
+                + new TreeMap<>(spec.sends()).entrySet()
+                        .stream()
+                        .map(e -> ".put(\"" + e.getKey() + "\", " + e.getValue() + ")")
+                        .collect(Collectors.joining());
+        String target = "endpoint()" + (below.isEmpty() ? "" : ".child(\"" + below.replace("/", "\", \"") + "\")") + "."
+                + operation.method() + "(";
+        Mapping.Type type2 = mapping.types().get(spec.type());
+        boolean part = type2 != null && type2.isPart();
+        String client = part && generator.needsClient(type2) ? "root(), " : "";
+        boolean nullable = part && spec.nullWhen() != null;
+        String open = nullable ? "get(" : part ? "new " + result + "(" + client : "";
+        String close = nullable ? ", value -> new " + result + "(" + client + "value))" : part ? ")" : "";
+        String response = spec.type() == null ? "" : (part ? type2.record() : result) + ".class, ";
+        if (spec.options() == null) {
+            method(action,
+                    result + " " + action + "(" + signature + ")",
+                    keyword + open + target + response + "new RequestValues()" + puts + ")" + close + ";",
+                    doc,
+                    Stream.concat(tags.stream(), last.stream()).toArray(String[]::new));
+            return;
+        }
         String options = options(spec.options(), spec.operation());
-        String record = mapping.types().get(spec.type()).record();
+        String filled = "GHOptions.fill(new " + options + "(), options)";
         method(action,
-                result + " " + action + "()",
-                "return " + action + "(options -> {\n});",
-                spec.doc() + " Sends one request.",
-                "@return " + spec.returns(),
-                see(spec.operation()));
+                result + " " + action + "(" + signature + ")",
+                keyword + action + "(" + params.stream().map(p -> p.java() + ", ").collect(Collectors.joining())
+                        + "options -> {\n});",
+                doc,
+                Stream.concat(tags.stream(), last.stream()).toArray(String[]::new));
+        tags.add(param("options", "the optional values, as a lambda or as {@link " + options + "}"));
         method(action + "(options)",
-                result + " " + action + "(Consumer<" + options + "> options)",
-                "return new " + result + "(endpoint().child(\"" + action + "\").put(" + record
-                        + ".class, GHOptions.fill(new " + options + "(), options)));",
-                spec.doc() + " Sends one request.",
-                param("options", "the optional values, as a lambda or as {@link " + options + "}"),
-                "@return " + spec.returns(),
-                see(spec.operation()));
+                result + " " + action + "(" + (signature.isEmpty() ? "" : signature + ", ") + "Consumer<" + options
+                        + "> options)",
+                keyword + open + target + response
+                        + (puts.isEmpty() ? filled : "RequestValues.copyOf(" + filled + ")" + puts) + ")" + close + ";",
+                doc,
+                Stream.concat(tags.stream(), last.stream()).toArray(String[]::new));
     }
 
     private void addCreate(Mapping.Create spec, String path) {
-        operation(spec.operation(), "post", path, spec.type(), false);
+        String method = spec.key() == null ? "post" : "put";
+        OpenApi.Operation operation = operation(spec
+                .operation(), method, spec.key() == null ? path : null, spec.type(), false);
+        String prefix = path.replaceFirst("/\\{\\w+}$", "");
+        if (!operation.path().startsWith(prefix)) {
+            throw problem(spec.operation() + " has path " + operation.path() + ", which is not below " + prefix);
+        }
         String type = java(spec.type());
-        String names = String.join(", ", spec.params().keySet());
-        String signature = spec.params().keySet().stream().map(p -> "String " + p).collect(Collectors.joining(", "));
-        String puts = spec.params()
-                .keySet()
-                .stream()
-                .map(p -> ".put(\"" + p + "\", " + p + ")")
-                .collect(Collectors.joining());
+        List<Param> params = params(spec.params());
+        List<Param> all = new ArrayList<>(params);
+        if (spec.key() != null) {
+            all.add(0, Param.of(spec.key(), "the path below this directory"));
+        }
+        if (spec.upload()) {
+            all.add(Param.of("String contentType", "the media type, for example {@code application/zip}"));
+            all.add(Param.of("InputStream content", "the content. This method reads all of it and closes it."));
+        }
+        Set<String> names = params.stream().map(Param::json).collect(Collectors.toSet());
+        String signature = all.stream().map(Param::declaration).collect(Collectors.joining(", "));
+        String puts = params.stream().map(Param::put).collect(Collectors.joining());
         String doc = "Creates " + spec.noun() + ". Sends one request.";
-        String returns = "@return the new " + spec.noun().replaceFirst("^an? ", "");
-        List<String> tags = new ArrayList<>();
-        spec.params().forEach((param, text) -> tags.add(param(param, text)));
+        String returns = "@return "
+                + (spec.key() == null ? "the new " + spec.noun().replaceFirst("^an? ", "") : "what changed");
+        String call = "return endpoint." + (spec.key() == null ? "" : "child(" + all.get(0).java() + ").")
+                + (spec.upload() ? "upload" : method) + "(" + type + ".class, "
+                + (spec.upload() ? "contentType, content, " : "");
+        Mapping.Type part = mapping.types().get(spec.type()).isPart() ? mapping.types().get(spec.type()) : null;
+        if (part != null) {
+            call = call.replace("return ", "return new " + type + "(" + (generator.needsClient(part) ? "root, " : ""))
+                    .replace(type + ".class", part.record() + ".class");
+        }
+        String end = part == null ? ");" : "));";
+        List<String> tags = new ArrayList<>(all.stream().map(p -> param(p.java(), p.doc())).toList());
         if (spec.options() != null) {
             Set<String> required = Set.copyOf(mapping.options().get(spec.options()).required());
-            if (!required.equals(spec.params().keySet())) {
-                throw problem(
-                        "create has " + spec.params().keySet() + ", but " + spec.options() + " requires " + required);
+            if (!required.equals(names)) {
+                throw problem("create has " + names + ", but " + spec.options() + " requires " + required);
             }
             String options = options(spec.options(), spec.operation());
             List<String> more = new ArrayList<>(tags);
@@ -88,11 +185,10 @@ final class VerbGenerator {
             more.add(see(spec.operation()));
             method("create(options)",
                     type + " create(" + signature + ", Consumer<" + options + "> options)",
-                    "return endpoint.post(" + type + ".class, RequestValues.copyOf(GHOptions.fill(new " + options
-                            + "(), options))" + puts + ");",
+                    call + "RequestValues.copyOf(GHOptions.fill(new " + options + "(), options))" + puts + end,
                     doc,
                     more.toArray(new String[0]));
-        } else if (!spec.params().keySet().containsAll(openApi.required(spec.operation()))) {
+        } else if (!names.containsAll(openApi.required(spec.operation()))) {
             throw problem(spec.operation() + " requires " + openApi.required(spec.operation()));
         }
         tags.add(returns);
@@ -100,8 +196,9 @@ final class VerbGenerator {
         method("create",
                 type + " create(" + signature + ")",
                 spec.options() == null
-                        ? "return endpoint.post(" + type + ".class, new RequestValues()" + puts + ");"
-                        : "return create(" + names + ", options -> {\n});",
+                        ? call + "new RequestValues()" + puts + end
+                        : "return create(" + all.stream().map(Param::java).collect(Collectors.joining(", "))
+                                + ", options -> {\n});",
                 doc,
                 tags.toArray(new String[0]));
     }
@@ -111,16 +208,37 @@ final class VerbGenerator {
         String key = spec.key() == null ? null : spec.key().split(" ")[1];
         String endpoint = spec.endpoint() == null ? address(path, pathOf(spec.to()), key) : spec.endpoint();
         String type = java(spec.to());
+        String root = mapping.collections().containsKey(name) ? "root, " : "root(), ";
         List<String> tags = new ArrayList<>();
         if (key != null) {
             tags.add(param(key, spec.value()));
         }
         tags.add("@return the " + (reference ? "reference" : mapping.collections().get(spec.to()).noun()));
-        method(noun,
-                type + " " + noun + "(" + (key == null ? "" : spec.key()) + ")",
-                "return new " + type + "(" + (reference ? "root(), " : "") + endpoint + ");",
+        String called = spec.name() == null ? noun : spec.name();
+        method(key == null ? called : called + "(" + spec.key().toLowerCase(Locale.ROOT) + ")",
+                type + " " + called + "(" + (key == null ? "" : spec.key()) + ")",
+                "return new " + type + "(" + (reference || needsRoot(spec.to()) ? root : "") + endpoint + ");",
                 spec.doc() + " Sends no request.",
                 tags.toArray(new String[0]));
+    }
+
+    private void addRead(Mapping.Reference spec, String type, String what) {
+        method("read",
+                type + " read()",
+                "return endpoint().read(" + type + ".class);",
+                "Reads " + what + " as it is now, with all its fields. Sends one request.",
+                "@return " + what,
+                "@throws GHNotFoundException\n            if it does not exist or the credentials do not allow access",
+                see(spec.read()));
+        method("readOptional",
+                "Optional<" + type + "> readOptional()",
+                "return endpoint().readOptional(" + type + ".class);",
+                "Reads " + what
+                        + " if it exists. Sends one request. Any other error still throws.\n<p>\nGitHub gives the "
+                        + "same answer when " + what
+                        + " is missing, when its parent is missing, and when the credentials " + "do not allow access.",
+                "@return " + what + ", or empty if it is not found or not visible",
+                see(spec.read()));
     }
 
     /** Derives how to reach a path: below this object, or beside it. */
@@ -159,10 +277,16 @@ final class VerbGenerator {
                         + " {\n" + body + "\n}\n");
     }
 
+    /** Tells whether a collection has the client, because it creates parts that hold it. */
+    private boolean needsRoot(String collection) {
+        Mapping.Collection spec = mapping.collections().get(collection);
+        return spec != null && spec.create() != null && mapping.types().get(spec.create().type()).isPart();
+    }
+
     /** Finds an operation, and checks that it does what the mapping says. */
     private OpenApi.Operation operation(String id, String method, String path, String type, boolean list) {
         OpenApi.Operation operation = openApi.operation(id);
-        if (!operation.method().equals(method)) {
+        if (method != null && !operation.method().equals(method)) {
             throw problem(id + " is " + operation.method() + ", not " + method);
         }
         if (path != null && !operation.path().equals(path)) {
@@ -173,7 +297,7 @@ final class VerbGenerator {
             if (spec == null) {
                 throw problem("the mapping has no type " + type);
             }
-            if (operation.list() != list || operation.schemas().stream().noneMatch(spec.schemas()::contains)) {
+            if (!operation.returns(spec.schemas(), list)) {
                 throw problem(id + " returns " + (operation.list() ? "a list of " : "") + operation.schemas() + ", not "
                         + type);
             }
@@ -189,9 +313,13 @@ final class VerbGenerator {
         return java(options);
     }
 
+    private String pageName(String item) {
+        return item + "Page";
+    }
+
     private String pathOf(String target) {
         if (mapping.references().containsKey(target)) {
-            return openApi.operation(mapping.references().get(target).read()).path();
+            return openApi.operation(mapping.references().get(target).reader()).path();
         }
         if (mapping.collections().containsKey(target)) {
             return openApi.operation(mapping.collections().get(target).list().operation()).path();
@@ -203,21 +331,34 @@ final class VerbGenerator {
         return new IllegalStateException(name + ": " + text);
     }
 
+    private String referenceOf(Mapping.Type spec) {
+        return spec.reference() == null ? referenceOf(mapping.types().get(spec.summary())) : spec.reference();
+    }
+
     private String see(String operation) {
         return "@see <a href=\"" + openApi.operation(operation).documentation() + "\">GitHub's documentation</a>";
+    }
+
+    /** Generates the verbs that need the data of an object, by method. */
+    Map<String, String> actions(Mapping.Type spec) {
+        spec.actions().forEach((action, target) -> addAction(action, target, pathOf(referenceOf(spec)), null, null));
+        return methods;
     }
 
     String collection(Mapping.Collection spec) {
         Mapping.ListVerb list = spec.list();
         String path = operation(list.operation(), "get", null, spec.item(), true).path();
         String item = java(spec.item());
-        String result = "PagedIterableV2<" + item + ">";
+        String key = openApi.operation(list.operation()).itemsKey();
+        String result = (key == null ? "PagedIterableV2<" : "PagedIterableWithTotal<") + item + ">";
+        String response = (key == null ? "" : pageName(spec.item()) + ".class, ") + item
+                + (key == null ? "[].class, " : ".class, ");
         String all = (list.doc() == null ? "Lists all " + spec.noun() + "." : list.doc()) + PAGES;
         String returns = "@return the " + spec.noun();
         if (list.options() == null) {
             method("list",
                     result + " list()",
-                    "return endpoint.list(" + item + "[].class, new RequestValues());",
+                    "return endpoint.list(" + response + "new RequestValues());",
                     all,
                     returns,
                     see(list.operation()));
@@ -232,7 +373,7 @@ final class VerbGenerator {
             method("list", result + " list()", "return list(query -> {\n});", all, returns, see(list.operation()));
             method("list(options)",
                     result + " list(Consumer<" + options + "> query)",
-                    "return endpoint.list(" + item + "[].class, GHOptions.fill(new " + options + "(), query)"
+                    "return endpoint.list(" + response + "GHOptions.fill(new " + options + "(), query)"
                             + (owner ? ".withOwner(endpoint.repositoryOwner())" : "") + ");",
                     "Lists the " + spec.noun() + " that match. Later changes to the query do not affect the result.",
                     param("query", "the filters, as a lambda or as {@link " + options + "}"),
@@ -267,33 +408,48 @@ final class VerbGenerator {
                     "@throws GHNotFoundException\n            if it is not there",
                     see(spec.remove().operation()));
         }
+        spec.nouns().forEach((noun, target) -> addNoun(noun, target, path));
+        boolean root = spec.create() != null && mapping.types().get(spec.create().type()).isPart();
         return classSource(spec.doc() + " Getting this object sends no request.",
                 "",
-                "private final GHEndpoint endpoint;\n\n",
-                "GHEndpoint endpoint",
-                "this.endpoint = endpoint;");
+                "private final GHEndpoint endpoint;\n\n" + (root ? "private final GitHub root;\n\n" : ""),
+                (root ? "GitHub root, " : "") + "GHEndpoint endpoint",
+                "this.endpoint = endpoint;" + (root ? "\nthis.root = root;" : ""));
+    }
+
+    /** Generates one page of a list that is inside an object, or null for a plain list. */
+    String page(Mapping.Collection spec) {
+        String key = openApi.operation(spec.list().operation()).itemsKey();
+        if (key == null) {
+            return null;
+        }
+        String page = pageName(spec.item());
+        String item = java(spec.item());
+        return CodeGenerator.javadoc("One page of {@link " + item + "}, as GitHub sends it.") + "final class " + page
+                + " extends GHPage<" + item + "> {\n\n@JsonCreator\n" + page
+                + "(@JsonProperty(\"total_count\") long totalCount, @JsonProperty(\"" + key + "\") " + item
+                + "[] items) {\nsuper(totalCount, items);\n}\n}\n";
     }
 
     String reference(Mapping.Reference spec) {
-        String path = operation(spec.read(), "get", null, spec.type(), false).path();
-        String type = java(spec.type());
+        String path = operation(spec.reader(), "get", null, spec.read() == null ? null : spec.type(), false).path();
+        String type = spec.type() == null ? null : java(spec.type());
         String what = "the " + spec.noun();
-        method("read",
-                type + " read()",
-                "return endpoint().read(" + type + ".class);",
-                "Reads " + what + " as it is now, with all its fields. Sends one request.",
-                "@return " + what,
-                "@throws GHNotFoundException\n            if it does not exist or the credentials do not allow access",
-                see(spec.read()));
-        method("readOptional",
-                "Optional<" + type + "> readOptional()",
-                "return endpoint().readOptional(" + type + ".class);",
-                "Reads " + what
-                        + " if it exists. Sends one request. Any other error still throws.\n<p>\nGitHub gives the "
-                        + "same answer when " + what
-                        + " is missing, when its parent is missing, and when the credentials " + "do not allow access.",
-                "@return " + what + ", or empty if it is not found or not visible",
-                see(spec.read()));
+        if (spec.read() != null) {
+            addRead(spec, type, what);
+        }
+        if (spec.raw() != null) {
+            operation(spec.raw().operation(), "get", path, null, false);
+            method("readRaw",
+                    "<T> T readRaw(InputStreamFunction<T> reader)",
+                    "return endpoint().readRaw("
+                            + (spec.raw().accept() == null ? "null" : "\"" + spec.raw().accept() + "\"") + ", reader);",
+                    spec.raw().doc() + " Sends one request, and closes the stream when the function returns.",
+                    "@param <T>\n           the type of the result",
+                    param("reader", "reads the stream. It can throw an {@link IOException}."),
+                    "@return the result of the function",
+                    see(spec.raw().operation()));
+        }
         if (spec.update() != null) {
             operation(spec.update(), "patch", path, spec.type(), false);
             String options = options(spec.updateOptions(), spec.update());

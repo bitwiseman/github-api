@@ -13,6 +13,10 @@ temporaryNames:
   GHOrganization: GHOrganizationV2
   GHCommit: GHCommitV2
   GHIssueType: GHIssueTypeV2
+  GHRelease: GHReleaseV2
+  GHWorkflow: GHWorkflowV2
+  GHWorkflowJob: GHWorkflowJobV2
+  GHWorkflowRun: GHWorkflowRunV2
 
 enums:
   GHIssueState:
@@ -103,6 +107,60 @@ enums:
   GHIssueStateReason: { external: true }
 
 # Fields that several types share. The getters implement an interface.
+  GHFileType:
+    doc: "What a path in a repository is."
+    values:
+      DIR: "A directory."
+      FILE: "A file. In the list of a directory, GitHub also calls submodules files."
+      SUBMODULE: "A submodule, which is a commit of another repository."
+      SYMLINK: "A symbolic link to something that is not a file in the repository."
+      UNKNOWN: "A type that this version of the library does not know."
+  GHReleaseAssetState:
+    doc: "Whether an upload is complete."
+    values:
+      OPEN: "The upload is not complete."
+      UNKNOWN: "A state that this version of the library does not know."
+      UPLOADED: "The file is there."
+  GHReleaseMakeLatest:
+    doc: "Whether a release becomes the latest one."
+    values:
+      "FALSE": "It does not."
+      LEGACY: "GitHub decides by creation time and version number."
+      "TRUE": "It does, unless it is a draft or a prerelease."
+      UNKNOWN: "A value that this version of the library does not know. You cannot send it."
+  GHWorkflowConclusion:
+    doc: "How a workflow run, a job or a step ended."
+    values:
+      ACTION_REQUIRED: "Someone has to act first, for example to approve the run."
+      CANCELLED: "Someone or something cancelled it."
+      FAILURE: "It failed."
+      NEUTRAL: "It neither failed nor succeeded."
+      SKIPPED: "It did not run."
+      STALE: "GitHub gave up on it, because it took too long."
+      STARTUP_FAILURE: "It could not start."
+      SUCCESS: "It succeeded."
+      TIMED_OUT: "It took longer than its limit."
+      UNKNOWN: "A conclusion that this version of the library does not know."
+  GHWorkflowState:
+    doc: "Whether a workflow can run."
+    values:
+      ACTIVE: "It can run."
+      DELETED: "Someone deleted its file."
+      DISABLED_FORK: "GitHub disabled it because the repository is a fork."
+      DISABLED_INACTIVITY: "GitHub disabled it because nothing happened in the repository."
+      DISABLED_MANUALLY: "Someone disabled it."
+      UNKNOWN: "A state that this version of the library does not know."
+  GHWorkflowStatus:
+    doc: "How far a workflow run, a job or a step got."
+    values:
+      COMPLETED: "It ended. See its conclusion."
+      IN_PROGRESS: "It is running."
+      PENDING: "It waits for another run in its concurrency group."
+      QUEUED: "It waits for a runner."
+      REQUESTED: "GitHub received it, and has not queued it yet."
+      UNKNOWN: "A status that this version of the library does not know."
+      WAITING: "It waits for a rule of its environment, for example an approval."
+
 groups:
   issueOrPullRequest:
     body: { doc: "Gets the text, in Markdown.", returns: "the text", nullWhen: "there is none" }
@@ -121,6 +179,31 @@ groups:
     locked: { doc: "Tells whether only collaborators can comment.", returns: "true if only collaborators can comment" }
     updated_at: { doc: "Gets when it last changed.", returns: "the time" }
     user: { doc: "Gets the author.", returns: "the author", nullWhen: "the account was deleted" }
+
+  workflowRun:
+    id: { doc: "Gets the id.", returns: "the id" }
+    node_id: { doc: "Gets the id that GraphQL uses.", returns: "the id" }
+    name: { doc: "Gets the name of the workflow.", returns: "the name", nullWhen: "it has none" }
+    display_title: { doc: "Gets the title of this run, for example the title of the commit.", returns: "the title" }
+    path: { doc: "Gets the path of the workflow file.", returns: "the path" }
+    workflow_id: { doc: "Gets the id of the workflow.", returns: "the id" }
+    run_number: { doc: "Gets the number of the run in its workflow. The number stays the same when someone runs it again.", returns: "the number" }
+    run_attempt: { doc: "Gets which attempt this is, starting at 1.", returns: "the attempt" }
+    event: { doc: "Gets the event that started the run, for example {@code push}.", returns: "the event" }
+    status: { doc: "Gets how far the run got.", returns: "the status", enum: "GHWorkflowStatus" }
+    conclusion: { doc: "Gets how the run ended.", returns: "the conclusion", nullWhen: "it has not ended", enum: "GHWorkflowConclusion" }
+    head_branch: { doc: "Gets the name of the branch.", returns: "the name", nullWhen: "there is none" }
+    head_sha: { doc: "Gets the commit.", returns: "the SHA" }
+    url: {}
+    html_url: { doc: "Gets the address of the web page.", returns: "the address", type: "URI" }
+    created_at: { doc: "Gets when the run was created.", returns: "the time" }
+    updated_at: { doc: "Gets when the run last changed.", returns: "the time" }
+    run_started_at: { doc: "Gets when this attempt started.", returns: "the time", name: "getStartedAt" }
+    actor: { doc: "Gets who started the first attempt.", returns: "the user" }
+    triggering_actor: { doc: "Gets who started this attempt.", returns: "the user" }
+    repository: { doc: "Gets the repository of the workflow.", returns: "the repository" }
+    head_repository: { doc: "Gets the repository of the commit, which can be a fork.", returns: "the repository", nullWhen: "it was deleted" }
+    check_suite_id: { doc: "Gets the id of the check suite.", returns: "the id" }
 
 types:
   GHUserSummary:
@@ -610,6 +693,175 @@ types:
       private_repos: { doc: "Gets the number of private repositories that the plan allows.", returns: "the count", name: "getPrivateReposCount" }
       space: { doc: "Gets the space that the plan allows, in kilobytes.", returns: "the size" }
 
+  GHFileSummary:
+    doc: "A file without its content. A directory lists them, and it can also hold directories, submodules and links: see {@link #getType()}. To change or delete a file, GitHub needs its SHA. So only this type has these verbs, and a reference has not. GitHub rejects the change if someone changed the file since you read it."
+    schemas: ["content-directory", "content-file"]
+    record: FileSummaryRecord
+    reference: GHFileReference
+    address: "GHEndpoint.ofContents(root, {url}, {path})"
+    fields:
+      type: { doc: "Gets what the path is.", returns: "the type", enum: "GHFileType" }
+      size: { doc: "Gets the size in bytes.", returns: "the size" }
+      name: { doc: "Gets the name without the directory.", returns: "the name" }
+      path: { doc: "Gets the path from the root of the repository.", returns: "the path" }
+      sha: { doc: "Gets the SHA of the content. It is not the SHA of a commit.", returns: "the SHA" }
+      url: {}
+      html_url: { doc: "Gets the address of the web page.", returns: "the address" }
+      download_url: { doc: "Gets an address for a browser. For a private repository it works once, for a short time.", returns: "the address", nullWhen: "it is not a file" }
+    actions:
+      update: { doc: "Replaces the content, in a new commit on the branch of this file.", operation: repos/create-or-update-file-contents, options: GHFileUpdateOptions, type: GHFileChange, returns: "the new file and the commit. This instance keeps the old SHA.", params: { message: "the message of the commit", "byte[] content": "the new content" }, sends: { sha: "summary.sha()" } }
+      delete: { doc: "Deletes the file, in a new commit on the branch of this file.", operation: repos/delete-file, options: GHFileDeleteOptions, type: GHFileChange, returns: "the commit", params: { message: "the message of the commit" }, sends: { sha: "summary.sha()" } }
+  GHFile:
+    doc: "A file with its content."
+    schemas: ["content-file"]
+    record: FileRecord
+    summary: GHFileSummary
+    fields:
+      encoding: {}
+      content: { doc: "Gets the content. Every call returns a new array.", returns: "the bytes", type: "bytes", nullWhen: "GitHub left it out, which it does above 1 MB. {@link #readRaw} works up to 100 MB." }
+      target: { doc: "Gets where a symbolic link points to.", returns: "the path", nullWhen: "it is not a symbolic link" }
+      submodule_git_url: { doc: "Gets the Git address of a submodule.", returns: "the address", type: "String", nullWhen: "it is not a submodule" }
+  GHFileChange:
+    doc: "What changed when you created, updated or deleted a file."
+    schemas: ["file-commit"]
+    record: FileChangeRecord
+    fields:
+      content: { doc: "Gets the file after the change, to change it again.", returns: "the file", name: "getFile", type: "GHFileSummary", nullWhen: "you deleted it" }
+      commit:
+        record: Commit
+        recordDoc: "The commit that made the change."
+        fields:
+          sha: { name: "getCommitSha", doc: "Gets the commit that made the change.", returns: "the SHA" }
+          html_url: { name: "getCommitHtmlUrl", doc: "Gets the address of the web page of the commit.", returns: "the address", type: "URI" }
+          message: { name: "getCommitMessage", doc: "Gets the message of the commit.", returns: "the message" }
+  GHRelease:
+    doc: "A release. Lists return every field, so releases have no summary type."
+    schemas: ["release"]
+    record: ReleaseRecord
+    reference: GHReleaseReference
+    address: "GHEndpoint.inRepository(root, {url}, \"releases\", {id})"
+    fields:
+      id: { doc: "Gets the id.", returns: "the id" }
+      node_id: { doc: "Gets the id that GraphQL uses.", returns: "the id" }
+      url: {}
+      html_url: { doc: "Gets the address of the web page.", returns: "the address" }
+      tag_name: { doc: "Gets the tag. A draft has the name of a tag that need not exist yet.", returns: "the name of the tag" }
+      target_commitish: { doc: "Gets the branch or commit on which GitHub creates the tag.", returns: "the branch or the SHA" }
+      name: { doc: "Gets the title.", returns: "the title", nullWhen: "there is none" }
+      body: { doc: "Gets the text, in Markdown.", returns: "the text", nullWhen: "there is none" }
+      draft: { doc: "Tells whether the release is a draft, which only people with write access can see.", returns: "true for a draft" }
+      prerelease: { doc: "Tells whether the release is a prerelease.", returns: "true for a prerelease" }
+      immutable: { doc: "Tells whether nobody can change the release and its tag.", returns: "true if nobody can change it" }
+      author: { doc: "Gets who created the release.", returns: "the user" }
+      assets: { doc: "Gets the files that belonged to the release when GitHub sent it. To read them again, use {@link #assets()}.", returns: "the files, in a list that cannot change" }
+      created_at: { doc: "Gets the time of the commit that the release points to.", returns: "the time" }
+      published_at: { doc: "Gets when someone published the release.", returns: "the time", nullWhen: "it is a draft" }
+      updated_at: { doc: "Gets when the release last changed.", returns: "the time" }
+      tarball_url: { doc: "Gets the address of the source code as a tar file.", returns: "the address", nullWhen: "it is a draft" }
+      zipball_url: { doc: "Gets the address of the source code as a zip file.", returns: "the address", nullWhen: "it is a draft" }
+      discussion_url: { doc: "Gets the address of the discussion.", returns: "the address", nullWhen: "there is none" }
+      mentions_count: { doc: "Gets the number of users that the text mentions.", returns: "the count" }
+      reactions: { doc: "Gets the numbers of reactions.", returns: "the counts", nullWhen: "there are none", type: "GHReactionCounts" }
+  GHReleaseAsset:
+    doc: "A file of a release."
+    schemas: ["release-asset"]
+    record: ReleaseAssetRecord
+    reference: GHReleaseAssetReference
+    address: "GHEndpoint.inRepository(root, {url}, \"releases\", \"assets\", {id})"
+    fields:
+      id: { doc: "Gets the id.", returns: "the id" }
+      node_id: { doc: "Gets the id that GraphQL uses.", returns: "the id" }
+      url: {}
+      browser_download_url: { doc: "Gets the address for downloads in a browser.", returns: "the address" }
+      name: { doc: "Gets the name of the file.", returns: "the name" }
+      label: { doc: "Gets the text that the web page shows in place of the name.", returns: "the text", nullWhen: "there is none" }
+      state: { doc: "Gets whether the upload is complete.", returns: "the state", enum: "GHReleaseAssetState" }
+      content_type: { doc: "Gets the media type.", returns: "the type" }
+      size: { doc: "Gets the size in bytes.", returns: "the size" }
+      digest: { doc: "Gets the checksum, for example {@code sha256:2151b6...}.", returns: "the checksum", nullWhen: "GitHub has none" }
+      download_count: { doc: "Gets the number of downloads.", returns: "the count" }
+      created_at: { doc: "Gets when someone uploaded the file.", returns: "the time" }
+      updated_at: { doc: "Gets when the file last changed.", returns: "the time" }
+      uploader: { doc: "Gets who uploaded the file.", returns: "the user", nullWhen: "the account was deleted" }
+  GHWorkflow:
+    doc: "A workflow: a file that says what GitHub Actions runs."
+    schemas: ["workflow"]
+    record: WorkflowRecord
+    reference: GHWorkflowReference
+    address: "GHEndpoint.inRepository(root, {url}, \"actions\", \"workflows\", {id})"
+    fields:
+      id: { doc: "Gets the id.", returns: "the id" }
+      node_id: { doc: "Gets the id that GraphQL uses.", returns: "the id" }
+      url: {}
+      name: { doc: "Gets the name.", returns: "the name" }
+      path: { doc: "Gets the path of the file.", returns: "the path" }
+      state: { doc: "Gets whether the workflow can run.", returns: "the state", enum: "GHWorkflowState" }
+      html_url: { doc: "Gets the address of the file on the website.", returns: "the address", type: "URI" }
+      badge_url: { doc: "Gets the address of an image that shows the last result.", returns: "the address", type: "URI" }
+      created_at: { doc: "Gets when the workflow was created.", returns: "the time" }
+      updated_at: { doc: "Gets when the workflow last changed.", returns: "the time" }
+      deleted_at: { doc: "Gets when someone deleted the workflow.", returns: "the time", nullWhen: "it is there" }
+  GHWorkflowRun:
+    doc: "One run of a workflow. The fields are those of the latest attempt."
+    schemas: ["workflow-run"]
+    record: WorkflowRunRecord
+    reference: GHWorkflowRunReference
+    address: "GHEndpoint.inRepository(root, {url}, \"actions\", \"runs\", {id})"
+    groups: [workflowRun]
+  GHWorkflowRunAttempt:
+    doc: "One attempt of a workflow run. GitHub sends the same fields as for the run, so {@link #getId()} is the id of the run. An attempt never equals a run."
+    schemas: ["workflow-run"]
+    record: WorkflowRunRecord
+    reference: GHWorkflowRunAttemptReference
+    address: "GHEndpoint.inRepository(root, {url}, \"actions\", \"runs\", {id}, \"attempts\", {run_attempt})"
+    groups: [workflowRun]
+  GHWorkflowDispatch:
+    doc: "The run that a dispatch started."
+    schemas: ["workflow-dispatch-response"]
+    record: WorkflowDispatchRecord
+    fields:
+      workflow_run_id: { doc: "Gets the id of the run, for {@link GHRepositoryReference#workflowRun(long)}.", returns: "the id", name: "getRunId" }
+      html_url: { doc: "Gets the address of the web page of the run.", returns: "the address" }
+  GHWorkflowJob:
+    doc: "One job of a workflow run."
+    schemas: ["job"]
+    record: WorkflowJobRecord
+    reference: GHWorkflowJobReference
+    address: "GHEndpoint.inRepository(root, {url}, \"actions\", \"jobs\", {id})"
+    fields:
+      id: { doc: "Gets the id.", returns: "the id" }
+      node_id: { doc: "Gets the id that GraphQL uses.", returns: "the id" }
+      url: {}
+      html_url: { doc: "Gets the address of the web page.", returns: "the address", type: "URI" }
+      run_id: { doc: "Gets the id of the workflow run.", returns: "the id" }
+      run_attempt: { doc: "Gets the attempt that the job belongs to.", returns: "the attempt" }
+      name: { doc: "Gets the name.", returns: "the name" }
+      workflow_name: { doc: "Gets the name of the workflow.", returns: "the name" }
+      head_branch: { doc: "Gets the name of the branch.", returns: "the name", nullWhen: "there is none" }
+      head_sha: { doc: "Gets the commit.", returns: "the SHA" }
+      status: { doc: "Gets how far the job got.", returns: "the status", enum: "GHWorkflowStatus" }
+      conclusion: { doc: "Gets how the job ended.", returns: "the conclusion", nullWhen: "it has not ended", enum: "GHWorkflowConclusion" }
+      created_at: { doc: "Gets when the job was created.", returns: "the time" }
+      started_at: { doc: "Gets when the job started.", returns: "the time" }
+      completed_at: { doc: "Gets when the job ended.", returns: "the time", nullWhen: "it has not ended" }
+      steps: { doc: "Gets the steps.", returns: "the steps, in a list that cannot change", type: "GHWorkflowStep" }
+      labels: { doc: "Gets the labels that the runner must have.", returns: "the labels, in a list that cannot change" }
+      runner_id: { doc: "Gets the id of the runner.", returns: "the id", nullWhen: "it has no runner yet" }
+      runner_name: { doc: "Gets the name of the runner.", returns: "the name", nullWhen: "it has no runner yet" }
+      runner_group_id: { doc: "Gets the id of the group of the runner.", returns: "the id", nullWhen: "it has no runner yet" }
+      runner_group_name: { doc: "Gets the name of the group of the runner.", returns: "the name", nullWhen: "it has no runner yet" }
+  GHWorkflowStep:
+    doc: "One step of a job."
+    schemas: ["job/steps"]
+    record: WorkflowStepRecord
+    fields:
+      name: { doc: "Gets the name.", returns: "the name" }
+      number: { doc: "Gets the position in the job, starting at 1.", returns: "the number" }
+      status: { doc: "Gets how far the step got.", returns: "the status", enum: "GHWorkflowStatus" }
+      conclusion: { doc: "Gets how the step ended.", returns: "the conclusion", nullWhen: "it has not ended", enum: "GHWorkflowConclusion" }
+      started_at: { doc: "Gets when the step started.", returns: "the time", nullWhen: "it has not started" }
+      completed_at: { doc: "Gets when the step ended.", returns: "the time", nullWhen: "it has not ended" }
+
 options:
   GHOrganizationRepositoryQuery:
     doc: "Filters for the repositories of an organization."
@@ -879,6 +1131,116 @@ options:
       committer: { doc: "Selects by committer.", value: "a login or an email address" }
 
 # The classes that have the verbs. Each verb names an operation in GitHub's description.
+  GHFileCreateOptions:
+    doc: "Optional values for a new file."
+    operations: [repos/create-or-update-file-contents]
+    required: [message, content]
+    values:
+      author: { doc: "Sets who wrote the change. Without it, GitHub uses the committer.", parts: { name: "the name", email: "the email address" } }
+      committer: { doc: "Sets who made the commit. Without it, GitHub uses the authenticated user.", parts: { name: "the name", email: "the email address" } }
+  GHFileUpdateOptions:
+    doc: "Optional values for a change to a file."
+    operations: [repos/create-or-update-file-contents]
+    required: [message, content, sha]
+    values:
+      author: { doc: "Sets who wrote the change. Without it, GitHub uses the committer.", parts: { name: "the name", email: "the email address" } }
+      committer: { doc: "Sets who made the commit. Without it, GitHub uses the authenticated user.", parts: { name: "the name", email: "the email address" } }
+  GHFileDeleteOptions:
+    doc: "Optional values when you delete a file."
+    operations: [repos/delete-file]
+    required: [message, sha]
+    values:
+      author: { doc: "Sets who wrote the change. Without it, GitHub uses the committer.", parts: { name: "the name", email: "the email address" } }
+      committer: { doc: "Sets who made the commit. Without it, GitHub uses the authenticated user.", parts: { name: "the name", email: "the email address" } }
+  GHReleaseCreateOptions:
+    doc: "Optional values for a new release."
+    operations: [repos/create-release]
+    required: [tag_name]
+    values:
+      body: { doc: "Sets the text.", value: "the text, in Markdown" }
+      discussion_category_name: { doc: "Creates a discussion about the release.", value: "the name of a category that exists", param: "category" }
+      draft: { doc: "Sets whether the release is a draft.", value: "true for a draft" }
+      make_latest: { doc: "Sets whether the release becomes the latest one.", value: "the setting", enum: "GHReleaseMakeLatest" }
+      name: { doc: "Sets the title.", value: "the title" }
+      prerelease: { doc: "Sets whether the release is a prerelease.", value: "true for a prerelease" }
+      target_commitish: { doc: "Sets where GitHub creates the tag if it does not exist.", value: "a branch or the SHA of a commit" }
+      generate_release_notes: { doc: "Sets whether GitHub writes the title and the text. It puts your text first.", value: "true to write them", param: "generate" }
+  GHReleaseUpdateOptions:
+    doc: "Values to change on a release."
+    operations: [repos/update-release]
+    values:
+      body: { doc: "Sets the text.", value: "the text, in Markdown" }
+      discussion_category_name: { doc: "Creates a discussion about the release.", value: "the name of a category that exists", param: "category" }
+      draft: { doc: "Sets whether the release is a draft.", value: "true for a draft" }
+      make_latest: { doc: "Sets whether the release becomes the latest one.", value: "the setting", enum: "GHReleaseMakeLatest" }
+      name: { doc: "Sets the title.", value: "the title" }
+      prerelease: { doc: "Sets whether the release is a prerelease.", value: "true for a prerelease" }
+      target_commitish: { doc: "Sets where GitHub creates the tag if it does not exist.", value: "a branch or the SHA of a commit" }
+      tag_name: { doc: "Sets the tag.", value: "the name of the tag" }
+  GHReleaseAssetCreateOptions:
+    doc: "Optional values for a new file of a release."
+    operations: [repos/upload-release-asset]
+    required: [name]
+    values:
+      label: { doc: "Sets the text that the web page shows in place of the name.", value: "the text" }
+  GHReleaseAssetUpdateOptions:
+    doc: "Values to change on a file of a release."
+    operations: [repos/update-release-asset]
+    values:
+      label: { doc: "Sets the text that the web page shows in place of the name.", value: "the text" }
+      name: { doc: "Renames the file.", value: "the new name" }
+  GHWorkflowDispatchOptions:
+    doc: "Optional values when you start a workflow."
+    operations: [actions/create-workflow-dispatch]
+    required: [ref, return_run_details]
+    values:
+      inputs: { name: "input", doc: "Sets one input. Call it again for the next one.", map: true, parts: { key: "the name, as in the workflow file", value: "the value" } }
+  GHWorkflowRunRerunOptions:
+    doc: "Optional values when you run a workflow run again."
+    operations: [actions/re-run-workflow]
+    values:
+      enable_debug_logging: { doc: "Sets whether the logs have more detail.", value: "true for more detail", name: "debugLogging" }
+  GHWorkflowRunQuery:
+    doc: "Filters for workflow runs. With a filter, GitHub returns at most 1,000 runs."
+    operations: [actions/list-workflow-runs-for-repo, actions/list-workflow-runs]
+    enums:
+      Status:
+        doc: "Statuses and conclusions."
+        values:
+          ACTION_REQUIRED: "Runs with the conclusion {@code action_required}."
+          CANCELLED: "Runs with the conclusion {@code cancelled}."
+          COMPLETED: "Runs with the status {@code completed}."
+          FAILURE: "Runs with the conclusion {@code failure}."
+          IN_PROGRESS: "Runs with the status {@code in_progress}."
+          NEUTRAL: "Runs with the conclusion {@code neutral}."
+          PENDING: "Runs with the status {@code pending}."
+          QUEUED: "Runs with the status {@code queued}."
+          REQUESTED: "Runs with the status {@code requested}."
+          SKIPPED: "Runs with the conclusion {@code skipped}."
+          STALE: "Runs with the conclusion {@code stale}."
+          SUCCESS: "Runs with the conclusion {@code success}."
+          TIMED_OUT: "Runs with the conclusion {@code timed_out}."
+          WAITING: "Runs with the status {@code waiting}."
+    values:
+      actor: { doc: "Selects runs that one user started.", param: "login", value: "the login" }
+      branch: { doc: "Selects by branch.", value: "the name" }
+      check_suite_id: { doc: "Selects by check suite.", value: "the id" }
+      created: { doc: "Selects by creation time.", type: "String", param: "range", value: "a date or a range, for example {@code >=2026-01-01} or {@code 2026-01-01..2026-01-31}" }
+      event: { doc: "Selects by the event that started the run.", value: "the event, for example {@code push}" }
+      head_sha: { doc: "Selects by commit.", value: "the SHA" }
+      status: { doc: "Selects by status or by conclusion. GitHub has one filter for both.", value: "the status or the conclusion", enum: "Status" }
+  GHWorkflowJobQuery:
+    doc: "Filters for the jobs of a workflow run."
+    operations: [actions/list-jobs-for-workflow-run]
+    enums:
+      Filter:
+        doc: "Which attempts count."
+        values:
+          ALL: "Jobs of all attempts."
+          LATEST: "Jobs of the latest attempt."
+    values:
+      filter: { doc: "Selects by attempt.", value: "the attempts", enum: "Filter" }
+
 references:
   GHUserReference:
     doc: "The address of a user, an organization or a bot."
@@ -913,12 +1275,25 @@ references:
     nouns:
       commit: { to: GHCommitReference, doc: "Gets one commit.", key: "String ref", value: "a SHA, a branch or a tag" }
       commits: { to: GHCommits, doc: "Gets the commits." }
+      directory: { to: GHDirectory, doc: "Gets a directory of the default branch.", key: "String path", value: "the path from the root of the repository" }
+      file: { to: GHFileReference, doc: "Gets one file of the default branch. For another branch, add {@link GHFileReference#at(String)}.", key: "String path", value: "the path from the root of the repository" }
+      files: { to: GHDirectory, doc: "Gets the root directory of the default branch.", endpoint: "endpoint().child(\"contents\")" }
       issue: { to: GHIssueReference, doc: "Gets one issue.", key: "int number", value: "the number" }
       issues: { to: GHIssues, doc: "Gets the issues." }
       label: { to: GHLabelReference, doc: "Gets one label.", key: "String name", value: "the name" }
       labels: { to: GHLabels, doc: "Gets the labels." }
+      latestRelease: { to: GHLatestReleaseReference, doc: "Gets the latest release that is neither a draft nor a prerelease." }
       pullRequest: { to: GHPullRequestReference, doc: "Gets one pull request.", key: "int number", value: "the number" }
       pullRequests: { to: GHPullRequests, doc: "Gets the pull requests." }
+      release: { to: GHReleaseReference, doc: "Gets one release.", key: "long id", value: "the id" }
+      releaseByTag: { to: GHReleaseTagReference, doc: "Gets the published release of a tag.", key: "String tag", value: "the name of the tag" }
+      releases: { to: GHReleases, doc: "Gets the releases." }
+      workflow: { to: GHWorkflowReference, doc: "Gets one workflow by its file.", key: "String fileName", value: "the name of the file without the directory, for example {@code ci.yml}" }
+      workflowById: { name: workflow, to: GHWorkflowReference, doc: "Gets one workflow by its id. It does not equal the reference by file name, because the addresses differ.", key: "long id", value: "the id" }
+      workflowJob: { to: GHWorkflowJobReference, doc: "Gets one job of a workflow run.", key: "long id", value: "the id" }
+      workflowRun: { to: GHWorkflowRunReference, doc: "Gets one workflow run.", key: "long id", value: "the id" }
+      workflowRuns: { to: GHWorkflowRuns, doc: "Gets the runs of all workflows." }
+      workflows: { to: GHWorkflows, doc: "Gets the workflows." }
   GHLabelReference:
     doc: "The address of a label."
     noun: label
@@ -971,6 +1346,91 @@ references:
     noun: commit
     type: GHCommit
     read: repos/get-commit
+
+  GHFileReference:
+    doc: "The address of a file, on one branch or on the default branch. If the path is a directory, reading it throws a {@link GHException}. Then use {@link GHRepositoryReference#directory(String)}. A file that GitHub sent names its branch, so it does not equal a reference without one."
+    noun: file
+    type: GHFile
+    read: repos/get-content
+    raw: { operation: repos/get-content, accept: application/vnd.github.raw+json, doc: "Reads the content without the other fields, up to 100 MB." }
+    nouns:
+      at: { to: GHFileReference, doc: "Gets the same path elsewhere. To change the file you need a branch.", key: "String ref", value: "a branch, a tag or the SHA of a commit", endpoint: "endpoint().at(ref)" }
+      directory: { to: GHDirectory, doc: "Gets the directory with the same path. It exists only if {@link GHFileSummary#getType()} is {@code DIR}.", endpoint: "endpoint()" }
+  GHReleaseReference:
+    doc: "The address of a release."
+    noun: release
+    type: GHRelease
+    read: repos/get-release
+    update: repos/update-release
+    updateOptions: GHReleaseUpdateOptions
+    delete: repos/delete-release
+    nouns:
+      asset: { to: GHReleaseAssetReference, doc: "Gets one file.", key: "long id", value: "the id" }
+      assets: { to: GHReleaseAssets, doc: "Gets the files." }
+  GHLatestReleaseReference:
+    doc: "The address of whatever release is the latest. It can only read: to change the release, call a verb on the {@link GHRelease} that it returns."
+    noun: latest release
+    type: GHRelease
+    read: repos/get-latest-release
+  GHReleaseTagReference:
+    doc: "The address of the release of a tag. It can only read: to change the release, call a verb on the {@link GHRelease} that it returns."
+    noun: release
+    type: GHRelease
+    read: repos/get-release-by-tag
+  GHReleaseAssetReference:
+    doc: "The address of a file of a release."
+    noun: file
+    type: GHReleaseAsset
+    read: repos/get-release-asset
+    raw: { operation: repos/get-release-asset, accept: application/octet-stream, doc: "Reads the content." }
+    update: repos/update-release-asset
+    updateOptions: GHReleaseAssetUpdateOptions
+    delete: repos/delete-release-asset
+  GHWorkflowReference:
+    doc: "The address of a workflow."
+    noun: workflow
+    type: GHWorkflow
+    read: actions/get-workflow
+    nouns:
+      runs: { to: GHWorkflowRuns, doc: "Gets the runs of this workflow.", endpoint: "endpoint().child(\"runs\")" }
+    actions:
+      dispatch: { doc: "Starts the workflow. Its file must have the {@code workflow_dispatch} event.", operation: actions/create-workflow-dispatch, options: GHWorkflowDispatchOptions, type: GHWorkflowDispatch, returns: "the run", nullWhen: "the server is a GitHub Enterprise that does not send it", params: { ref: "the branch or the tag to run on" }, sends: { return_run_details: "true" } }
+  GHWorkflowRunReference:
+    doc: "The address of a workflow run."
+    noun: workflow run
+    type: GHWorkflowRun
+    read: actions/get-workflow-run
+    delete: actions/delete-workflow-run
+    nouns:
+      attempt: { to: GHWorkflowRunAttemptReference, doc: "Gets one attempt.", key: "int number", value: "the number, starting at 1" }
+      jobs: { to: GHWorkflowRunJobs, doc: "Gets the jobs." }
+      logs: { to: GHWorkflowRunLogs, doc: "Gets the logs of the latest attempt." }
+    actions:
+      cancel: { doc: "Asks GitHub to cancel the run. The run ends later: use {@link #read()} to see its state.", operation: actions/cancel-workflow-run }
+      rerun: { doc: "Asks GitHub to run all jobs again, as a new attempt.", operation: actions/re-run-workflow, options: GHWorkflowRunRerunOptions }
+  GHWorkflowRunAttemptReference:
+    doc: "The address of one attempt of a workflow run."
+    noun: attempt
+    type: GHWorkflowRunAttempt
+    read: actions/get-workflow-run-attempt
+    nouns:
+      jobs: { to: GHWorkflowRunAttemptJobs, doc: "Gets the jobs of this attempt." }
+  GHWorkflowRunLogs:
+    doc: "The address of the logs of a workflow run."
+    noun: logs
+    raw: { operation: actions/download-workflow-run-logs, doc: "Reads the logs as a zip file, with one text file for each step." }
+    delete: actions/delete-workflow-run-logs
+  GHWorkflowJobReference:
+    doc: "The address of a job of a workflow run."
+    noun: job
+    type: GHWorkflowJob
+    read: actions/get-job-for-workflow-run
+    nouns:
+      logs: { to: GHWorkflowJobLogs, doc: "Gets the log." }
+  GHWorkflowJobLogs:
+    doc: "The address of the log of a job."
+    noun: log
+    raw: { operation: actions/download-job-logs-for-workflow-run, doc: "Reads the log as plain text in UTF-8." }
 
 collections:
   GHUserRepositories:
@@ -1032,6 +1492,47 @@ collections:
     item: GHCommitSummary
     list: { operation: repos/list-commits, options: GHCommitQuery, doc: "Lists the commits of the default branch." }
 
+  GHDirectory:
+    doc: "The files of one directory, on one branch or on the default branch. GitHub lists at most 1,000."
+    noun: files
+    item: GHFileSummary
+    list: { operation: repos/get-content, doc: "Lists the files, directories, submodules and links. If the path is a file, reading the list throws a {@link GHException}." }
+    create: { operation: repos/create-or-update-file-contents, noun: "a file, in a new commit on the branch of this directory", type: GHFileChange, key: path, options: GHFileCreateOptions, params: { message: "the message of the commit", "byte[] content": "the content" } }
+    nouns:
+      at: { to: GHDirectory, doc: "Gets the same path elsewhere. To create a file you need a branch.", key: "String ref", value: "a branch, a tag or the SHA of a commit", endpoint: "endpoint.at(ref)" }
+  GHReleases:
+    doc: "The releases of one repository."
+    noun: releases
+    item: GHRelease
+    list: { operation: repos/list-releases, doc: "Lists the releases. Drafts are there if the credentials allow writing." }
+    create: { operation: repos/create-release, noun: a release, type: GHRelease, options: GHReleaseCreateOptions, params: { tag_name: "the name of the tag, which GitHub creates if it does not exist" } }
+  GHReleaseAssets:
+    doc: "The files of one release."
+    noun: files
+    item: GHReleaseAsset
+    list: { operation: repos/list-release-assets }
+    create: { operation: repos/upload-release-asset, noun: a file, type: GHReleaseAsset, upload: true, options: GHReleaseAssetCreateOptions, params: { name: "the name of the file" } }
+  GHWorkflows:
+    doc: "The workflows of one repository."
+    noun: workflows
+    item: GHWorkflow
+    list: { operation: actions/list-repo-workflows }
+  GHWorkflowRuns:
+    doc: "The runs of one workflow, or of all workflows of a repository."
+    noun: workflow runs
+    item: GHWorkflowRun
+    list: { operation: actions/list-workflow-runs-for-repo, options: GHWorkflowRunQuery }
+  GHWorkflowRunJobs:
+    doc: "The jobs of one workflow run."
+    noun: jobs
+    item: GHWorkflowJob
+    list: { operation: actions/list-jobs-for-workflow-run, options: GHWorkflowJobQuery, doc: "Lists the jobs of the latest attempt." }
+  GHWorkflowRunAttemptJobs:
+    doc: "The jobs of one attempt of a workflow run."
+    noun: jobs
+    item: GHWorkflowJob
+    list: { operation: actions/list-jobs-for-workflow-run-attempt }
+
 # Why we leave out the rest. A key is a field, or Type.field, and * stands for any text.
 omitted:
   "*_url": "The library builds API addresses. The mapping has the addresses that people use."
@@ -1068,3 +1569,14 @@ omitted:
   user_view_type: "Undocumented."
   watchers: "The same as stargazers_count. For watchers, use subscribers_count."
   watchers_count: "The same."
+  "GHFileChange.commit.*": "Read the commit for the rest."
+  "GHFile*Options.branch": "Comes from at(branch)."
+  GHFileCreateOptions.sha: "GitHub needs it only for a file that exists. The file sends it."
+  GHFileSummary.content: "In no list, whatever the description says."
+  GHReleaseAssetUpdateOptions.state: "Undocumented."
+  "GHWorkflowRun*.check_suite_node_id": "The same check suite as check_suite_id."
+  "GHWorkflowRun*.head_commit": "Later: needs a type for a commit without an address. Use head_sha."
+  "GHWorkflowRun*.head_repository_id": "The same as the id of head_repository."
+  "GHWorkflowRun*.pull_requests": "Later: needs a type for a pull request with only five fields."
+  "GHWorkflowRun*.referenced_workflows": "Later."
+  GHWorkflowRunQuery.exclude_pull_requests: "The library does not read them."

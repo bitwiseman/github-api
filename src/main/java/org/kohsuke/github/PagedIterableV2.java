@@ -18,7 +18,7 @@ import javax.annotation.Nonnull;
  * @param <T>
  *            the type of the items
  */
-public final class PagedIterableV2<T> implements Iterable<T> {
+public class PagedIterableV2<T> implements Iterable<T> {
 
     private static final class ConvertingIterator<T> implements Iterator<T> {
         private final Iterator<T> pages;
@@ -68,9 +68,16 @@ public final class PagedIterableV2<T> implements Iterable<T> {
         return e.getCause() instanceof IOException ? GHEndpoint.convert((IOException) e.getCause()) : e;
     }
 
+    static int checkPageSize(int size) {
+        if (size < 1 || size > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("Page size must be from 1 to " + MAX_PAGE_SIZE + ", not " + size);
+        }
+        return size;
+    }
+
     private final Iterable<T> pages;
 
-    private final IntFunction<Iterable<T>> source;
+    final IntFunction<Iterable<T>> source;
 
     /**
      * @param source
@@ -83,7 +90,7 @@ public final class PagedIterableV2<T> implements Iterable<T> {
 
     @Nonnull
     @Override
-    public Iterator<T> iterator() {
+    public final Iterator<T> iterator() {
         return new ConvertingIterator<>(pages.iterator());
     }
 
@@ -96,10 +103,7 @@ public final class PagedIterableV2<T> implements Iterable<T> {
      */
     @Nonnull
     public PagedIterableV2<T> pageSize(int size) {
-        if (size < 1 || size > MAX_PAGE_SIZE) {
-            throw new IllegalArgumentException("Page size must be from 1 to " + MAX_PAGE_SIZE + ", not " + size);
-        }
-        return new PagedIterableV2<>(source, size);
+        return new PagedIterableV2<>(source, checkPageSize(size));
     }
 
     /**
@@ -109,7 +113,7 @@ public final class PagedIterableV2<T> implements Iterable<T> {
      * @return the stream
      */
     @Nonnull
-    public Stream<T> stream() {
+    public final Stream<T> stream() {
         return StreamSupport.stream(spliterator(), false);
     }
 
@@ -119,7 +123,7 @@ public final class PagedIterableV2<T> implements Iterable<T> {
      * @return all items, in a list that cannot change
      */
     @Nonnull
-    public List<T> toList() {
+    public final List<T> toList() {
         return stream().toList();
     }
 }

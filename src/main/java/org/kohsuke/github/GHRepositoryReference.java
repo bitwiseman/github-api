@@ -44,6 +44,38 @@ public class GHRepositoryReference extends GHReference {
     }
 
     /**
+     * Gets a directory of the default branch. Sends no request.
+     *
+     * @param path
+     *            the path from the root of the repository
+     * @return the files
+     */
+    public GHDirectory directory(String path) {
+        return new GHDirectory(root(), endpoint().child("contents", path));
+    }
+
+    /**
+     * Gets one file of the default branch. For another branch, add {@link GHFileReference#at(String)}. Sends no
+     * request.
+     *
+     * @param path
+     *            the path from the root of the repository
+     * @return the reference
+     */
+    public GHFileReference file(String path) {
+        return new GHFileReference(root(), endpoint().child("contents", path));
+    }
+
+    /**
+     * Gets the root directory of the default branch. Sends no request.
+     *
+     * @return the files
+     */
+    public GHDirectory files() {
+        return new GHDirectory(root(), endpoint().child("contents"));
+    }
+
+    /**
      * Gets one issue. Sends no request.
      *
      * @param number
@@ -81,6 +113,15 @@ public class GHRepositoryReference extends GHReference {
      */
     public GHLabels labels() {
         return new GHLabels(endpoint().child("labels"));
+    }
+
+    /**
+     * Gets the latest release that is neither a draft nor a prerelease. Sends no request.
+     *
+     * @return the reference
+     */
+    public GHLatestReleaseReference latestRelease() {
+        return new GHLatestReleaseReference(root(), endpoint().child("releases", "latest"));
     }
 
     /**
@@ -129,6 +170,37 @@ public class GHRepositoryReference extends GHReference {
     }
 
     /**
+     * Gets one release. Sends no request.
+     *
+     * @param id
+     *            the id
+     * @return the reference
+     */
+    public GHReleaseReference release(long id) {
+        return new GHReleaseReference(root(), endpoint().child("releases", id));
+    }
+
+    /**
+     * Gets the published release of a tag. Sends no request.
+     *
+     * @param tag
+     *            the name of the tag
+     * @return the reference
+     */
+    public GHReleaseTagReference releaseByTag(String tag) {
+        return new GHReleaseTagReference(root(), endpoint().child("releases", "tags", tag));
+    }
+
+    /**
+     * Gets the releases. Sends no request.
+     *
+     * @return the releases
+     */
+    public GHReleases releases() {
+        return new GHReleases(endpoint().child("releases"));
+    }
+
+    /**
      * Changes the repository. Sends one request, whatever the number of values.
      *
      * @param options
@@ -138,5 +210,68 @@ public class GHRepositoryReference extends GHReference {
      */
     public GHRepositoryV2 update(Consumer<GHRepositoryUpdateOptions> options) {
         return endpoint().patch(GHRepositoryV2.class, GHOptions.fill(new GHRepositoryUpdateOptions(), options));
+    }
+
+    /**
+     * Gets one workflow by its id. It does not equal the reference by file name, because the addresses differ. Sends no
+     * request.
+     *
+     * @param id
+     *            the id
+     * @return the reference
+     */
+    public GHWorkflowReference workflow(long id) {
+        return new GHWorkflowReference(root(), endpoint().child("actions", "workflows", id));
+    }
+
+    /**
+     * Gets one workflow by its file. Sends no request.
+     *
+     * @param fileName
+     *            the name of the file without the directory, for example {@code ci.yml}
+     * @return the reference
+     */
+    public GHWorkflowReference workflow(String fileName) {
+        return new GHWorkflowReference(root(), endpoint().child("actions", "workflows", fileName));
+    }
+
+    /**
+     * Gets one job of a workflow run. Sends no request.
+     *
+     * @param id
+     *            the id
+     * @return the reference
+     */
+    public GHWorkflowJobReference workflowJob(long id) {
+        return new GHWorkflowJobReference(root(), endpoint().child("actions", "jobs", id));
+    }
+
+    /**
+     * Gets one workflow run. Sends no request.
+     *
+     * @param id
+     *            the id
+     * @return the reference
+     */
+    public GHWorkflowRunReference workflowRun(long id) {
+        return new GHWorkflowRunReference(root(), endpoint().child("actions", "runs", id));
+    }
+
+    /**
+     * Gets the runs of all workflows. Sends no request.
+     *
+     * @return the workflow runs
+     */
+    public GHWorkflowRuns workflowRuns() {
+        return new GHWorkflowRuns(endpoint().child("actions", "runs"));
+    }
+
+    /**
+     * Gets the workflows. Sends no request.
+     *
+     * @return the workflows
+     */
+    public GHWorkflows workflows() {
+        return new GHWorkflows(endpoint().child("actions", "workflows"));
     }
 }

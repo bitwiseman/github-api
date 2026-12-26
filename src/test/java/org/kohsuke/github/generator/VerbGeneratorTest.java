@@ -17,7 +17,8 @@ public class VerbGeneratorTest {
     private static final String DESCRIPTION = """
             {"components": {"schemas": {
               "box": {"properties": {"id": {"type": "integer"}}},
-              "lid": {"properties": {"id": {"type": "integer"}}}}},
+              "lid": {"properties": {"id": {"type": "integer"}}},
+              "weight": {"properties": {"grams": {"type": "integer"}}}}},
              "paths": {
               "/boxes": {
                 "get": {"operationId": "boxes/list", "externalDocs": {"url": "https://docs.example.com/list"},
@@ -33,14 +34,38 @@ public class VerbGeneratorTest {
               "/boxes/{id}/lid": {
                 "get": {"operationId": "lids/get",
                   "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/lid"}}}}}},
-                "delete": {"operationId": "lids/delete", "responses": {"204": {}}}}}}
+                "delete": {"operationId": "lids/delete", "responses": {"204": {}}}},
+              "/boxes/{id}/photo": {
+                "get": {"operationId": "boxes/photo", "responses": {"302": {}}}},
+              "/boxes/{id}/open": {
+                "post": {"operationId": "boxes/open", "responses": {"202": {}}}},
+              "/boxes/{id}/weigh": {
+                "post": {"operationId": "boxes/weigh", "requestBody": {"content": {"application/json": {"schema": {
+                    "required": ["scale_name"], "properties": {"scale_name": {"type": "string"},
+                      "detailed": {"type": "boolean"}, "labels": {"type": "object"},
+                      "owner": {"type": "object", "properties": {"name": {}, "email": {}}}}}}}},
+                  "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/weight"}}}}}}},
+              "/boxes/{id}/lids": {
+                "get": {"operationId": "lids/list", "responses": {"200": {"content": {"application/json": {"schema": {
+                    "properties": {"total_count": {"type": "integer"},
+                      "lids": {"type": "array", "items": {"$ref": "#/components/schemas/lid"}}}}}}}}}},
+              "/boxes/{id}/lids/{path}": {
+                "put": {"operationId": "lids/put", "requestBody": {"content": {"application/json": {"schema": {
+                    "required": ["color"], "properties": {"color": {"type": "string"}}}}}},
+                  "responses": {"201": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/lid"}}}}}}}}}
             """;
 
     private static final String BASE = """
             types:
               GHBox: { doc: "x", schemas: [box], record: BoxRecord, reference: GHBoxReference, address: "a" }
               GHLid: { doc: "x", schemas: [lid], record: LidRecord, reference: GHLidReference, address: "a" }
+              GHWeight: { doc: "x", schemas: [weight], record: WeightRecord, fields: { grams: { doc: "Gets it.", returns: "it" } } }
             options:
+              GHWeighOptions:
+                doc: "x"
+                operations: [boxes/weigh]
+                required: [scale_name]
+                values: { OPTION }
               GHBoxCreateOptions: { doc: "x", operations: [boxes/create], required: [name] }
             collections:
               GHBoxes:
@@ -49,12 +74,31 @@ public class VerbGeneratorTest {
                 item: GHBox
                 list: { operation: boxes/list }
                 create: { operation: boxes/create, noun: a box, type: GHBox, params: { PARAMS }
+              GHLids:
+                doc: "Lids."
+                noun: lids
+                item: GHLid
+                list: { operation: lids/list }
+                create: { operation: lids/put, noun: a lid, type: GHLid, LID }
             references:
+              GHPhoto: { doc: "x", noun: photo, raw: { operation: boxes/photo, doc: "Reads the photo." } }
               GHLidReference: { doc: "x", noun: lid, type: GHLid, read: lids/get }
               GHBoxReference: { doc: "A box.", noun: box, type: GHBox, READ }
-            """;
+            """
+            .replace("LID }", "key: path, params: { color: \"the color\" } }");
+
+    private static final String LABELS = "labels: { doc: \"Adds a label.\", map: true, parts: { key: \"k\", value: \"v\" } }";
 
     private static final String READ = "read: boxes/get, delete: boxes/delete";
+
+    private static String action(String action, String file) throws IOException {
+        return generate(READ + ", actions: { " + action + " }", "name: \"x\"", file).replaceAll("\\s+", " ");
+    }
+
+    private static void checkActionFails(String action, String message) {
+        assertThat(assertThrows(IllegalStateException.class, () -> action(action, "GHBoxes")).getMessage(),
+                containsString(message));
+    }
 
     private static void checkFails(String read, String params, String message) {
         assertThat(assertThrows(IllegalStateException.class, () -> generate(read, params, "GHBoxes")).getMessage(),
@@ -62,10 +106,47 @@ public class VerbGeneratorTest {
     }
 
     private static String generate(String read, String params, String file) throws IOException {
-        Mapping mapping = Mapping
-                .parse(BASE.replace("READ", read).replace("PARAMS }", params + (params.contains("}") ? " }" : " } }")));
+        Mapping mapping = Mapping.parse(BASE.replace("OPTION", LABELS)
+                .replace("READ", read)
+                .replace("PARAMS }", params + (params.contains("}") ? " }" : " } }")));
         OpenApi openApi = new OpenApi(OpenApi.extract(new ObjectMapper().readTree(DESCRIPTION), mapping));
         return new CodeGenerator(openApi, mapping).generate().get(file);
+    }
+
+    private static String options(String option) throws IOException {
+        Mapping mapping = Mapping
+                .parse(BASE.replace("OPTION", option).replace("READ", READ).replace("PARAMS }", "name: \"x\" } }"));
+        OpenApi openApi = new OpenApi(OpenApi.extract(new ObjectMapper().readTree(DESCRIPTION), mapping));
+        return new CodeGenerator(openApi, mapping).generate().get("GHWeighOptions").replaceAll("\\s+", " ");
+    }
+
+    /** Without a type, an action returns nothing. The answer has to be empty, or the caller would miss it. */
+    @Test
+    public void actionWithoutAnswer() throws IOException {
+        assertThat(action("open: { doc: \"Opens it.\", operation: boxes/open }", "GHBoxReference"),
+                containsString("public void open() { endpoint().child(\"open\").post(new RequestValues()); }"));
+        checkActionFails("weigh: { doc: \"x\", operation: boxes/weigh }",
+                "boxes/weigh returns [weight], so weigh needs a type");
+    }
+
+    /** The caller gives some required values and the library sends the others. Null needs an explanation. */
+    @Test
+    public void actionWithValues() throws IOException {
+        String weigh = "weigh: { doc: \"Weighs it.\", operation: boxes/weigh, type: GHWeight, returns: \"the weight\"";
+        String params = ", params: { scale_name: \"the scale\" }, sends: { detailed: \"true\" }";
+        String code = action(weigh + params + ", options: GHWeighOptions, nullWhen: \"it has none\" }",
+                "GHBoxReference");
+        assertThat(code, containsString("public GHWeight weigh(String scaleName) {"));
+        assertThat(code, containsString("public GHWeight weigh(String scaleName, Consumer<GHWeighOptions> options) {"));
+        assertThat(code, containsString(".put(\"scale_name\", scaleName).put(\"detailed\", true)"));
+        assertThat(code, containsString("value -> new GHWeight(value)"));
+        assertThat(code, containsString("@return the weight, or null if it has none"));
+        assertThat(action(weigh + params + " }", "GHBoxReference"),
+                containsString("return new GHWeight(endpoint().child(\"weigh\").post(WeightRecord.class, "));
+
+        checkActionFails(weigh + " }", "boxes/weigh requires [scale_name]");
+        checkActionFails("lid: { doc: \"x\", operation: lids/put }",
+                "lids/put has path /boxes/{id}/lids/{path}, which is not an action of /boxes/{id}");
     }
 
     /** Verbs come from operations, and link to GitHub's documentation. */
@@ -75,6 +156,22 @@ public class VerbGeneratorTest {
         assertThat(code, containsString("public PagedIterableV2<GHBox> list()"));
         assertThat(code, containsString("public GHBox create(String name)"));
         assertThat(code, containsString("@see <a href=\"https://docs.example.com/list\">"));
+    }
+
+    /** With a key, the caller chooses the address of the new object. */
+    @Test
+    public void createAtAddress() throws IOException {
+        String code = generate(READ, "name: \"x\"", "GHLids");
+        assertThat(code, containsString("public GHLid create(String path, String color)"));
+        assertThat(code, containsString("endpoint.child(path).put(GHLid.class, "));
+    }
+
+    /** GitHub puts some lists in an object with the total. They need a class for the page. */
+    @Test
+    public void listInObject() throws IOException {
+        String name = "name: \"x\"";
+        assertThat(generate(READ, name, "GHLids"), containsString("public PagedIterableWithTotal<GHLid> list()"));
+        assertThat(generate(READ, name, "GHLidPage"), containsString("@JsonProperty(\"lids\") GHLid[] items"));
     }
 
     /** A mapping that does not fit GitHub's description stops the generator. */
@@ -106,5 +203,37 @@ public class VerbGeneratorTest {
                 "GHBoxReference");
         assertThat(code, containsString("return new GHLidReference(root(), endpoint().child(\"lid\"));"));
         assertThat(code, containsString("public void delete()"));
+    }
+
+    /** A second noun with the same name differs in the type of its key. */
+    @Test
+    public void nounWithTwoKeys() throws IOException {
+        String noun = ": { to: GHLidReference, doc: \"x\", endpoint: \"e\", ";
+        String code = generate(READ + ", nouns: { lid" + noun + "key: \"String color\", value: \"c\" }, lidById" + noun
+                + "name: lid, key: \"long id\", value: \"i\" } }", "name: \"x\"", "GHBoxReference");
+        assertThat(code, containsString("GHLidReference lid(String color)"));
+        assertThat(code, containsString("GHLidReference lid(long id)"));
+    }
+
+    /** Some options are objects: with keys that the caller chooses, or with the names that GitHub sets. */
+    @Test
+    public void objectOptions() throws IOException {
+        String map = options(LABELS);
+        assertThat(map, containsString("labels(String key, String value) { return putInto(\"labels\", key, value); }"));
+        assertThat(options("owner: { doc: \"Sets it.\", parts: { name: \"n\", email: \"e\" } }"),
+                containsString("owner(String name, String email) { return put(\"owner\", Map.of(\"name\", name, "
+                        + "\"email\", email)); }"));
+        assertThat(
+                assertThrows(IllegalStateException.class,
+                        () -> options("labels: { doc: \"x\", map: true, parts: { key: \"k\" } }")).getMessage(),
+                containsString("labels needs texts for key and value"));
+    }
+
+    /** Some addresses have only bytes, so there is no object to read. */
+    @Test
+    public void rawOnly() throws IOException {
+        String code = generate(READ, "name: \"x\"", "GHPhoto");
+        assertThat(code, containsString("public <T> T readRaw(InputStreamFunction<T> reader)"));
+        assertThat(code, not(containsString(" read()")));
     }
 }

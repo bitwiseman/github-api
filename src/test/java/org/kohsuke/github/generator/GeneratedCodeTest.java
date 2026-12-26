@@ -11,6 +11,7 @@ import org.kohsuke.github.GitHub;
 import org.kohsuke.github.GitHubBuilder;
 import org.kohsuke.github.connector.GitHubConnectorRequest;
 import org.kohsuke.github.connector.GitHubConnectorResponse;
+import org.kohsuke.github.function.InputStreamFunction;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -27,6 +28,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -68,6 +70,7 @@ public class GeneratedCodeTest {
     private static String address(String template) {
         return template.replaceAll("\\{(owner|org|username)}", "o")
                 .replace("{repo}", "r")
+                .replace("{workflow_id}", "text") // a file name or an id, and the file name comes first
                 .replaceAll("\\{\\w+_(number|id)}", "7")
                 .replaceAll("\\{\\w+}", "text");
     }
@@ -76,20 +79,19 @@ public class GeneratedCodeTest {
         if (type.isEnum()) {
             return type.getEnumConstants()[0];
         }
-        return Map
-                .<Class<?>, Object>of(boolean.class,
-                        true,
-                        int.class,
-                        7,
-                        long.class,
-                        7L,
-                        String.class,
-                        "text",
-                        String[].class,
-                        new String[]{ "a", "b" },
-                        Instant.class,
-                        TIME)
-                .get(type);
+        byte[] text = "text".getBytes(StandardCharsets.UTF_8);
+        InputStreamFunction<byte[]> reader = InputStream::readAllBytes;
+        Map<Class<?>, Object> arguments = new HashMap<>();
+        arguments.put(boolean.class, true);
+        arguments.put(byte[].class, text);
+        arguments.put(int.class, 7);
+        arguments.put(long.class, 7L);
+        arguments.put(InputStream.class, new ByteArrayInputStream(text));
+        arguments.put(InputStreamFunction.class, reader);
+        arguments.put(Instant.class, TIME);
+        arguments.put(String.class, "text");
+        arguments.put(String[].class, new String[]{ "a", "b" });
+        return arguments.get(type);
     }
 
     /** Makes arguments. A lambda for options sets the first option, and its key goes into the list. */
@@ -98,10 +100,10 @@ public class GeneratedCodeTest {
         for (Class<?> type : method.getParameterTypes()) {
             Consumer<Object> fill = options -> {
                 Method setter = publicMethods(options.getClass()).stream()
-                        .filter(m -> m.getParameterCount() == 1)
+                        .filter(m -> m.getParameterCount() > 0)
                         .findFirst()
                         .orElseThrow();
-                call(options, setter, argument(setter.getParameterTypes()[0]));
+                set(options, setter);
                 String text = options.toString();
                 keys.add(text.substring(text.indexOf('{') + 1, text.indexOf('=')));
             };
@@ -143,7 +145,9 @@ public class GeneratedCodeTest {
 
     private static void checkValue(String getter, Object value, List<String> sent) {
         assertThat(getter, value, notNullValue());
-        if (value instanceof Collection<?> list) {
+        if (value instanceof byte[] bytes) {
+            assertThat(getter, new String(bytes, StandardCharsets.UTF_8), equalTo("bytes"));
+        } else if (value instanceof Collection<?> list) {
             assertThat(getter, list, hasSize(1));
             assertThrows(getter + " returns a list that cannot change",
                     UnsupportedOperationException.class,
@@ -243,7 +247,14 @@ public class GeneratedCodeTest {
     }
 
     private static Map<String, String> operations(Mapping.Reference spec) {
-        Map<String, String> operations = new TreeMap<>(Map.of("read", spec.read(), "readOptional", spec.read()));
+        Map<String, String> operations = new TreeMap<>();
+        if (spec.read() != null) {
+            operations.put("read", spec.read());
+            operations.put("readOptional", spec.read());
+        }
+        if (spec.raw() != null) {
+            operations.put("readRaw", spec.raw().operation());
+        }
         if (spec.update() != null) {
             operations.put("update", spec.update());
         }
@@ -290,6 +301,12 @@ public class GeneratedCodeTest {
                             sample(name + "-" + key, schema.path("properties").get(key), child)));
             return object;
         }
+        if ("encoding".equals(name)) {
+            return json.textNode("base64");
+        }
+        if ("bytes".equals(field.type())) {
+            return json.binaryNode("bytes".getBytes(StandardCharsets.UTF_8));
+        }
         if (field.type() != null && field.type().startsWith("GH")) {
             return json.objectNode();
         }
@@ -307,6 +324,11 @@ public class GeneratedCodeTest {
                     : name.endsWith("url") ? "https://api.github.com/repos/owner/name/" + name + "/1" : "text-" + name);
             default -> json.objectNode();
         };
+    }
+
+    /** Calls a setter for one value, for a key and a value, or for the parts of an object. */
+    private static void set(Object options, Method setter) {
+        call(options, setter, Arrays.stream(setter.getParameterTypes()).map(type -> argument(type)).toArray());
     }
 
     private static String simpleName(Mapping mapping, String name) {
@@ -369,7 +391,7 @@ public class GeneratedCodeTest {
                 }
                 Object options = type.getConstructor().newInstance();
                 boolean clear = method.getParameterCount() == 0;
-                call(options, method, clear ? new Object[0] : new Object[]{ argument(method.getParameterTypes()[0]) });
+                set(options, method);
                 String text = options.toString();
                 String name = text.substring(text.indexOf('{') + 1, text.indexOf('='));
                 assertThat(method.toString(), values, hasKey(name));
@@ -440,7 +462,12 @@ public class GeneratedCodeTest {
                 OpenApi.Operation operation = openApi.operation(id);
                 requests.clear();
                 bodies.clear();
-                answer[0] = verb.getReturnType() == void.class ? "" : operation.list() ? "[]" : "{}";
+                boolean list = operation.list() || verb.getName().equals("list");
+                answer[0] = verb.getReturnType() == void.class
+                        ? ""
+                        : operation.itemsKey() != null
+                                ? "{\"total_count\":0,\"" + operation.itemsKey() + "\":[]}"
+                                : list ? "[]" : "{}";
 
                 List<String> keys = new ArrayList<>();
                 Object result = call(target.getValue(), verb, arguments(verb, keys));
@@ -451,22 +478,26 @@ public class GeneratedCodeTest {
                 }
 
                 assertThat(verb.toString(), requests, hasSize(1));
+                Mapping.Collection collection = collection(mapping, target.getKey());
+                Mapping.Create create = verb.getName().equals("create") ? collection.create() : null;
                 assertThat(verb.toString(),
                         requests.get(0).method().toLowerCase(Locale.ROOT) + " " + requests.get(0).url().getPath(),
-                        equalTo(operation.method() + " " + address(operation.path())));
+                        equalTo(operation.method() + " " + address(operation.path())
+                                + (create != null && create.key() != null ? "/text" : "")));
                 String sent = requests.get(0).url().getQuery() + bodies.get(0);
                 if (List.of(verb.getParameterTypes()).contains(Consumer.class)) {
                     assertThat(verb + " uses the options", keys, not(empty()));
                 }
                 keys.forEach(key -> assertThat(verb.toString(), sent, containsString(key)));
-                Mapping.Collection collection = collection(mapping, target.getKey());
-                if (verb.getName().equals("create")) {
-                    collection.create()
-                            .params()
-                            .keySet()
-                            .forEach(name -> assertThat(verb.toString(),
-                                    sent,
-                                    containsString("\"" + name + "\":\"text\"")));
+                if (create != null) {
+                    for (String param : create.params().keySet()) {
+                        String name = param.substring(param.indexOf(' ') + 1);
+                        String value = param.startsWith("byte[] ") ? "dGV4dA==" : "text";
+                        assertThat(verb.toString(),
+                                sent,
+                                containsString(
+                                        create.upload() ? name + "=" + value : "\"" + name + "\":\"" + value + "\""));
+                    }
                 } else if (verb.getName().equals("add")) {
                     assertThat(sent, containsString("\"" + collection.add().key() + "\":[\"a\",\"b\"]"));
                 }

@@ -72,7 +72,10 @@ record Mapping(
         }
     }
 
-    /** One data type and its record. It extends a reference or a summary, or it is a part of another object. */
+    /**
+     * One data type and its record. It extends a reference or a summary, or it is a part of another object. Its actions
+     * are the verbs that need its data, which a reference does not have.
+     */
     record Type(
         String doc,
         List<String> schemas,
@@ -83,8 +86,10 @@ record Mapping(
         String address,
         @JsonProperty("implements") String implemented,
         List<String> groups,
-        Map<String, Field> fields) {
+        Map<String, Field> fields,
+        Map<String, Action> actions) {
         Type {
+            actions = orEmpty(actions);
             groups = orEmpty(groups);
             fields = orEmpty(fields);
         }
@@ -108,7 +113,10 @@ record Mapping(
         }
     }
 
-    /** One option. */
+    /**
+     * One option. A map option takes a key and a value, and collects them in an object. An option with parts takes
+     * several values at once, and sends them as an object.
+     */
     record Value(
         String name,
         String doc,
@@ -118,15 +126,21 @@ record Mapping(
         boolean csv,
         boolean owner,
         String type,
-        String clear) {
+        String clear,
+        boolean map,
+        Map<String, String> parts) {
+        Value {
+            parts = orEmpty(parts);
+        }
     }
 
-    /** The address of one object, with the verbs for it. The operation that reads it gives its path. */
+    /** The address of one object, with the verbs for it. The operation that reads it, or its bytes, gives its path. */
     record Reference(
         String doc,
         String noun,
         String type,
         String read,
+        Raw raw,
         String update,
         String updateOptions,
         String delete,
@@ -136,28 +150,51 @@ record Mapping(
             nouns = orEmpty(nouns);
             actions = orEmpty(actions);
         }
+
+        /** The operation that gives the path. */
+        String reader() {
+            return read == null ? raw.operation() : read;
+        }
+    }
+
+    /** How to read the bytes. Some addresses need a media type for that, and others have nothing else. */
+    record Raw(
+        String operation,
+        String accept,
+        String doc) {
     }
 
     /**
      * A way from one object to another. The generator derives the address from both paths, unless the mapping gives the
-     * endpoint. A key is a type and a name.
+     * endpoint. A key is a type and a name. The name is for a second noun with the same name and another type of key.
      */
     record Noun(
         String to,
         String doc,
         String key,
         String value,
-        String endpoint) {
+        String endpoint,
+        String name) {
     }
 
-    /** A named action: a fixed update, or an operation of its own. */
+    /**
+     * A named action: a fixed update, or an operation of its own. An action without a type returns nothing. Params are
+     * required values of the caller, and sends are values that the library adds, as Java expressions.
+     */
     record Action(
         String doc,
         String set,
         String operation,
         String options,
         String type,
-        String returns) {
+        String returns,
+        String nullWhen,
+        Map<String, String> params,
+        Map<String, String> sends) {
+        Action {
+            params = orEmpty(params);
+            sends = orEmpty(sends);
+        }
     }
 
     /** Many objects, with the verbs to list, create, add and remove. */
@@ -168,7 +205,11 @@ record Mapping(
         ListVerb list,
         Create create,
         Change add,
-        Change remove) {
+        Change remove,
+        Map<String, Noun> nouns) {
+        Collection {
+            nouns = orEmpty(nouns);
+        }
     }
 
     /** How to list. */
@@ -178,12 +219,17 @@ record Mapping(
         String doc) {
     }
 
-    /** How to create. */
+    /**
+     * How to create. With a key, the caller chooses the address of the new object. An upload sends a file in place of
+     * JSON.
+     */
     record Create(
         String operation,
         String noun,
         String type,
         String options,
+        String key,
+        boolean upload,
         Map<String, String> params) {
     }
 
