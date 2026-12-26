@@ -69,6 +69,40 @@ GHPullRequestReference      address: read, update, merge, close, comments(), lab
 GitHub has two partial repository schemas, and the summary has the fields both share. GitHub has one commit schema and does not
 say that lists leave out `stats` and `files`, so we define that summary by hand.
 
+### More than one way to find an object
+
+The parent holds the nouns and the collection holds the verbs. Another way to find an object is therefore another noun on the parent, not
+a method of the collection:
+
+```java
+repo.releases().list();                             // the collection: list and create
+repo.release(5).read();                             // GET releases/5
+repo.latestRelease().read();                        // GET releases/latest
+repo.releaseByTag("v1").read();                     // GET releases/tags/v1
+```
+
+Most types need only the plural noun and the singular one. GitHub's description has 308 `GET` paths that return one object, and about a
+dozen kinds of object have a second selector:
+
+| Object | Own address for each | One address for all | In 2.x |
+|---|---|---|---|
+| Release | id, `latest`, `tags/{tag}` | | `release`, `latestRelease`, `releaseByTag` |
+| Pages build | id, `latest` | | one more noun |
+| User | login, account id, the token's user | | `user`, `myself` |
+| App installation | id, or by organization, repository or user | | a noun on each parent |
+| File | path, `readme` | | `file`, one more noun for `readme` |
+| Team | organization and slug, team id (deprecated) | | the first only |
+| Workflow | | id or file name | `workflow(long)`, `workflow(String)` |
+| Commit, Git tree | | SHA, branch or tag | `commit(String)` |
+| Pages deployment | | id or commit SHA | one noun |
+| Pull request artifact | | number or name | one noun |
+| Copilot space collaborator | | name or numeric id | one noun |
+
+A noun has the verbs that GitHub accepts at its address. `releases/latest` accepts only `GET`, so `latestRelease()` can only read, and
+`assets()` is on the release that it returns. A workflow accepts its file name everywhere, so `workflow("ci.yml")` has every verb.
+
+`directory(path).at(ref)` is the one noun on a collection. It selects the branch for the whole directory.
+
 ## Bytes
 
 `readRaw` gets bytes instead of an object. The caller passes a function that reads the stream, and gets what it returns:
