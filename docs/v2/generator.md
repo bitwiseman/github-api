@@ -52,6 +52,20 @@ GHLabels:
 GitHub's description gives the address, the HTTP method, the response and the link to the documentation. A noun, such as
 `repo.labels()`, gets its address from the paths of the two classes.
 
+More forms, each with an example in the mapping:
+
+| You need | Write | Example |
+|---|---|---|
+| Bytes of an address | `raw: { operation, accept, doc }`, with or without `read` | `GHFileReference`, `GHWorkflowRunLogs` |
+| A verb that needs the object's data | `actions` on the type, `sends` for the values the library adds | `GHFileSummary` |
+| An action without an answer | leave out `type` | `cancel` |
+| A new object at an address from the caller | `key` in `create` | `GHDirectory` |
+| An upload | `upload: true` in `create` | `GHReleaseAssets` |
+| Two nouns with one name | `name` on the second | `workflowById` |
+| An option that is an object | `parts`, and `map: true` if the caller chooses the keys | `inputs` |
+
+A list inside an object with `total_count` needs nothing. The generator sees it in GitHub's description.
+
 ## Tests
 
 `GeneratedCodeTest` reads sample JSON and checks each getter against its own field. It also checks that each setter sends the name and the
@@ -76,5 +90,6 @@ Review the changes in `openapi.json` and `unmapped.txt`: they show what GitHub a
 - an operation with another HTTP method, path or response than the mapping expects
 - a reason in `omitted` that matches no field
 - a required value that the options do not have and `required` does not list
+- an action without a type, although GitHub sends an answer
 - an address without a format, because GitHub's description leaves it out in places
 - a key in the mapping that the generator does not know

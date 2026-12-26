@@ -5,9 +5,9 @@ import subprocess
 import sys
 import tempfile
 
-RENAMED = "GHRepository GHPullRequest GHIssue GHIssueComment GHIssueState GHLabel GHUser GHOrganization GHCommit PagedIterable HttpException".split()
+RENAMED = "GHRepository GHPullRequest GHIssue GHIssueComment GHIssueState GHLabel GHUser GHOrganization GHCommit GHRelease GHWorkflow GHWorkflowRun GHWorkflowJob PagedIterable HttpException".split()
 FIELDS = """static GitHub github; static GHRepositoryReference repo; static GHIssue issue; static GHPullRequestSummary summary; static GHPullRequest pull;
-static boolean onlyMine;"""
+static boolean onlyMine; static GHReleaseReference release; static Path target; static byte[] content;"""
 
 
 def poc_names(code):
@@ -19,7 +19,7 @@ failed = 0
 for name in sys.argv[2:]:
     text = pathlib.Path(name).read_text()
     for number, block in enumerate(re.findall(r"```java\n(.*?)```", text, re.S), 1):
-        source = "import java.util.*; import java.time.*; import java.net.*; import org.kohsuke.github.*;\nclass Sample { %s\nstatic void run() throws Exception {\n%s\n} }" % (
+        source = "import java.util.*; import java.time.*; import java.net.*; import java.io.*; import java.nio.file.*; import java.nio.charset.*; import org.kohsuke.github.*;\nclass Sample { %s\nstatic void run() throws Exception {\n%s\n} }" % (
             poc_names(FIELDS), poc_names(block))
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder, "Sample.java")

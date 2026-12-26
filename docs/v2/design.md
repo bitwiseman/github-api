@@ -1,6 +1,6 @@
 # github-api 2.x: API design
 
-Status: third version, 2026-12-24, with a proof of concept. The code is on branch `v2-api-poc`. The [user guide](user-guide.md)
+Status: fourth version, 2026-12-26, with a proof of concept. The code is on branch `v2-api-poc`. The [user guide](user-guide.md)
 shows the API from the caller's side. [Webhooks](webhooks.md) have their own design.
 The [critique](critique.md) and the [downstream reviews](downstream) cover the first version, commit 1907f59e1: the last section
 says what changed since. This design settles #589 and replaces the "API review" step of the 2.0 plan.
@@ -25,15 +25,17 @@ Counts are from `main` at c021b563c.
 ## The rules
 
 1. **Plural nouns are collections.** `repo.pullRequests()` has `list` and `create`.
-2. **Singular nouns with a key are references.** `repo.pullRequest(5)` has `read`, `readOptional`, `update` and `delete`.
+2. **Singular nouns are references.** Most have a key: `repo.pullRequest(5)` has `read`, `readOptional`, `update` and `delete`.
+   `repo.latestRelease()` has none, because there is only one.
 3. **Nouns and getters never send a request.** Verbs do. Getters start with `get`, `is`, `has` or `can`.
 4. **Objects never change.** `update`, `close` and `read` return a new object.
 5. **A type has only fields that GitHub sends for it.** Partial objects have their own type.
 6. **Null means that GitHub did not send the field.** An empty list means that GitHub sent an empty list.
 7. **Actions return what GitHub returns**, as a type.
 
-There is one way to do each thing. Verbs outside the five are for two cases only: `add` and `remove` change membership, such as the
-labels on an issue, and named actions such as `merge` and `close` create no object.
+There is one way to do each thing. The five verbs are `create`, `read`, `update`, `delete` and `list`. Other verbs are for two cases
+only: `add` and `remove` change membership, such as the labels on an issue, and named actions such as `merge` and `close` create no
+object. `readOptional` and `readRaw` are forms of `read`.
 
 ## References
 
@@ -67,6 +69,37 @@ GHPullRequestReference      address: read, update, merge, close, comments(), lab
 GitHub has two partial repository schemas, and the summary has the fields both share. GitHub has one commit schema and does not
 say that lists leave out `stats` and `files`, so we define that summary by hand.
 
+## Bytes
+
+`readRaw` gets bytes instead of an object. The caller passes a function that reads the stream, and gets what it returns:
+
+```java
+long size = release.asset(7).readRaw(in -> Files.copy(in, target));
+```
+
+The library opens and closes the stream, so nobody can forget to. An error from GitHub throws before the function runs. A log has only
+`readRaw`, because GitHub sends no object for it.
+
+An upload is a `create` with a stream. It goes to another host, and the library derives that host from the address of the API. GitHub
+also sends it as `upload_url`, but using that would cost a read.
+
+## Files
+
+A path means something only on a branch, so the branch is part of the address:
+
+```java
+GHFile file = repo.file("docs/index.md").at("main").read();
+file.update("Fix a typo", content);                 // sends the SHA that this object has
+repo.directory("docs").at("main").list();
+```
+
+- `at` also takes a tag or a commit. Without it, GitHub uses the default branch.
+- `update` and `delete` are only on objects that GitHub sent, because GitHub requires the SHA of the content that they replace. A
+  reference has no SHA. If someone changed the file in between, GitHub refuses the change.
+- Both return a `GHFileChange` with the new commit. A deletion has no file.
+- GitHub uses one address for files and directories. `file(path).read()` on a directory throws an error that says so, and so does
+  `directory(path).list()` on a file.
+
 ## Options
 
 `list`, `create`, `update` and `merge` accept a lambda or an instance:
@@ -92,6 +125,11 @@ values. Two overloads would make `list(any())` ambiguous in Mockito, and a stub 
 
 The page size belongs to the result: `list().pageSize(50)`. It returns a new iterable and leaves the first as it is. Of GitHub's 274
 paged lists, 153 have no filter, and those need no options class. They have only `list()`.
+
+### Totals
+
+GitHub sends some lists inside an object with the total. Those return `PagedIterableWithTotal`, whose `readTotalCount()` sends a request
+of its own for one item. Other lists have no such method, because GitHub does not tell.
 
 ## Organizations
 
@@ -119,6 +157,18 @@ Because every field can be missing, we need no list of the fields each GitHub En
 Two objects are equal when their address is equal: the server, the path and the key. This holds for references, summaries and full
 objects, for commits in different forks, and for the same user id on two servers. GitHub ignores case in owners and repository
 names, and so does the comparison.
+
+Two addresses of one thing are not equal, because only GitHub knows that they lead to the same place:
+
+| Address | Equals what GitHub returns for it? |
+|---|---|
+| `workflow(172)` | yes |
+| `workflow("ci.yml")` | no, GitHub sends the address with the id |
+| `latestRelease()`, `releaseByTag("v1")` | no, the same |
+| `file("a").at("main")` | yes |
+| `file("a")` | no, GitHub adds the name of the default branch |
+
+To compare, or to use one as the key of a map, use the object that `read()` returns.
 
 - `sameContent(other)` compares the data, to detect changes.
 - An object without an address equals only itself.
@@ -161,6 +211,7 @@ public record PullRequestRecord(
 - Every exception is unchecked and extends `GHException`.
 - `HttpException` carries the status code. `GHNotFoundException` extends it for 404 and 410.
 - `readOptional()` returns empty for those two and throws for everything else.
+- If GitHub's answer is good and reading it fails, that is a plain `GHException` too. It has no status, because 200 is no error.
 - A lost connection is a plain `GHException` with the `IOException` as its cause.
 
 GitHub answers 404 for a missing object, a missing parent and a token without access. The library cannot tell them apart.
@@ -189,9 +240,41 @@ The base classes are public with package-private constructors. Public methods in
 
 ## What the POC covers
 
-Repository, pull request, issue, label, user, organization, commit and issue comment. It sits beside the old API in `org.kohsuke.github`.
+Repository, pull request, issue, label, user, organization, commit and issue comment. Then the probes: file contents, releases with their
+assets, and workflow runs with attempts, jobs and logs. It sits beside the old API in `org.kohsuke.github`.
 
 New types whose final name is taken have a temporary `V2` suffix, such as `GHPullRequestV2`. The documents use the final names.
+
+## Probes
+
+The first entities were alike. A probe is an entity that we expect to break a rule. We write the caller's code first, then make the
+generator produce it.
+
+| Probe | What broke | What we did |
+|---|---|---|
+| Files | One address holds a file or a directory | Two nouns, and an error that names the other |
+| Files | A change needs a value that only a read gives | `update` and `delete` on the object, not on the reference |
+| Files | `update` cannot return the new object: GitHub sends a file and a commit | `GHFileChange` |
+| Files | The caller chooses the address of a new object | `create(path, ...)` with PUT |
+| Files | A raw read of a directory returns its list as JSON | `readRaw` throws |
+| Releases | An object without a key, and three addresses for one release | `latestRelease()` and `releaseByTag(tag)` can only read |
+| Releases | Bytes in both directions, and a second host | `readRaw`, and `create` with a stream |
+| Runs | Lists inside an object with the total | `PagedIterableWithTotal` |
+| Runs | Two kinds of key for one workflow | `workflow(String)` and `workflow(long)` |
+| Runs | GitHub accepts `cancel` and `rerun` and sends nothing | They return `void`. Read the run to see its status |
+| Runs | An attempt has the fields of a run, but another address and other verbs | `GHWorkflowRunAttempt`, a type of its own |
+| Runs | Starting a workflow returns a run only on new servers | Null on the others |
+
+Still to do: branch protection, collaborators, the timeline of an issue, search, and two webhook payloads.
+
+These came up and are not solved:
+
+- **The client drops the body of every answer with status 202.** GitHub documents a body for 45 such operations, for example the new
+  repository when you create a fork. It breaks rule 7. The code is shared with the old API.
+- **An upload loads the whole file into memory.** This also comes from shared code.
+- **`GHWorkflowRun` and `GHWorkflowRunAttempt` have no common type.** `GHIssueOrPullRequest` is the example if callers need one.
+- **`check_suite`, `pull_requests` and `head_commit` of a run** need types for objects with a few fields or no address.
+- **The list of a directory calls a submodule a file.** `read()` gives the correct type.
 
 ## Scope of 2.0
 
@@ -203,8 +286,8 @@ candidates before that can have both.
 Every entity by hand is too much code: pull requests alone take 15 files and 1,121 lines. A generator is part of 2.0.
 [Its guide](generator.md) says how to use it.
 
-**Status, 2026-12-25:** it writes 99 files with 7,244 lines from a mapping of 1,070 lines. That is every class of this POC except the shared
-base classes and `GHIssueOrPullRequest`. It also writes the native-image lists. Webhook payloads come next.
+**Status, 2026-12-26:** it writes 158 files with 11,462 lines from a mapping of 1,582 lines. That is every class of this POC except the shared
+base classes and `GHIssueOrPullRequest`. It also writes the native-image lists.
 
 It found problems that hand-written code hid: `GHIssueStateReason` lacked `DUPLICATE`, and GitHub's description gives no format for the
 avatar address of an organization.
@@ -222,7 +305,7 @@ Removing a field from the description must not remove a getter within 2.x. The b
 
 ## Next steps
 
-1. **Generator:** add webhook payloads.
+1. **The other probes**, two webhook payloads among them.
 2. **All other entities and webhooks**, in groups small enough to review.
 3. **Migration recipe.** It must flag `catch (IOException e)` and `catch (FileNotFoundException e)` blocks that still compile but
    never run. Five of the ten projects have them.
@@ -231,8 +314,9 @@ This follows rc.9, which has the package move, Java 17 and unchecked exceptions.
 
 ## Open questions
 
-1. **Search, uploads and an address that returns a file or a directory** have no rule yet. The generator needs one for each.
-2. **Must 1.x and 2.x share one connection?** Jenkins plugins pass a `GitHub` to each other.
+1. **Search and lists with several types of item** have no rule yet.
+2. **Should ids be `String`?** They are `Long` now. No caller calculates with them. This must be final before 2.0.
+3. **Must 1.x and 2.x share one connection?** Jenkins plugins pass a `GitHub` to each other.
 
 ## What changed after the critique
 

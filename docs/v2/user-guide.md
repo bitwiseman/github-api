@@ -1,7 +1,8 @@
 # github-api 2.x user guide
 
 This guide uses the final 2.x names. In the proof of concept, add `V2` to `GHRepository`, `GHPullRequest`, `GHIssue`,
-`GHIssueComment`, `GHIssueState`, `GHLabel`, `GHUser`, `GHCommit`, `PagedIterable` and `HttpException`.
+`GHIssueComment`, `GHIssueState`, `GHLabel`, `GHUser`, `GHCommit`, `GHRelease`, `GHWorkflow`, `GHWorkflowRun`, `GHWorkflowJob`,
+`PagedIterable` and `HttpException`.
 
 ## The pattern
 
@@ -22,7 +23,7 @@ stale.delete();
 - **Plural nouns**, such as `labels()`, have `list` and `create`.
 - **Singular nouns with a key**, such as `label("stale")`, have `read`, `readOptional`, `update` and `delete`.
 - **Nouns, `get...()` and `is...()` never send a request.** Verbs do.
-- **A few actions have their own verb:** `merge` and `close`, and `add` and `remove` for the labels on an issue.
+- **A few actions have their own verb:** `merge`, `close` and `cancel`, and `add` and `remove` for the labels on an issue.
 
 You need no read before a change. This sends one request:
 
@@ -149,6 +150,12 @@ both. GitHub also answers "not found" when the repository is missing or your tok
 | Commit | `repo.commits()`, `pull.commits()` | `repo.commit("main")` | `GHCommitSummary` | `GHCommit` |
 | Organization | | `github.organization("o")` | | `GHOrganization` |
 | User | | `github.user("x")`, `github.myself()` | | `GHUser` |
+| Release | `repo.releases()` | `repo.release(id)`, `repo.releaseByTag("v1")`, `repo.latestRelease()` | `GHRelease` | `GHRelease` |
+| Release file | `release.assets()` | `release.asset(id)` | `GHReleaseAsset` | `GHReleaseAsset` |
+| File | `repo.files()`, `repo.directory("src")` | `repo.file("pom.xml")` | `GHFileSummary` | `GHFile` |
+| Workflow | `repo.workflows()` | `repo.workflow("ci.yml")`, `repo.workflow(id)` | `GHWorkflow` | `GHWorkflow` |
+| Workflow run | `repo.workflowRuns()`, `workflow.runs()` | `repo.workflowRun(id)`, `run.attempt(1)` | `GHWorkflowRun` | `GHWorkflowRun`, `GHWorkflowRunAttempt` |
+| Workflow job | `run.jobs()`, `attempt.jobs()` | `repo.workflowJob(id)` | `GHWorkflowJob` | `GHWorkflowJob` |
 
 ### Repositories of an organization
 
@@ -197,6 +204,62 @@ System.out.println(commit.getAuthorName() + " changed " + commit.getFiles().size
 
 `getAuthor()` returns the GitHub account, or null if the email address matches none. `getAuthorName()` comes from Git.
 
+### Files
+
+```java
+GHFile file = repo.file("docs/index.md").at("main").read();
+String text = new String(file.getContent(), StandardCharsets.UTF_8);
+GHFileChange change = file.update("Fix a typo", text.replace("teh", "the").getBytes(StandardCharsets.UTF_8));
+System.out.println(change.getCommitSha());
+
+repo.directory("docs").at("main").create("new.md", "Add a page", new byte[0]);
+for (GHFileSummary entry : repo.directory("docs").at("main").list()) {
+    System.out.println(entry.getType() + " " + entry.getPath());
+}
+```
+
+- `at` takes a branch, a tag or a commit. Without it, GitHub uses the default branch. To change a file, use a branch.
+- To change or delete a file, read or list it first. GitHub refuses the change if someone else changed the file in between.
+- `getContent()` returns null for a file above 1 MB. Use `readRaw` for those.
+
+### Bytes
+
+`readRaw` passes the stream to your function and closes it afterwards:
+
+```java
+Path target = Path.of("index.md");
+long size = repo.file("docs/index.md").at("main").readRaw(in -> Files.copy(in, target));
+```
+
+It works for files, release files and logs.
+
+### Releases
+
+```java
+GHRelease release = repo.releases().create("v1.0", c -> c.name("1.0").draft(true));
+try (InputStream jar = Files.newInputStream(Path.of("app.jar"))) {
+    release.assets().create("app.jar", "application/java-archive", jar);
+}
+release.update(u -> u.draft(false));
+```
+
+`repo.latestRelease().readOptional()` is empty if the repository has no release.
+
+### Workflows
+
+```java
+GHWorkflowDispatch started = repo.workflow("ci.yml").dispatch("main", d -> d.input("level", "debug"));
+GHWorkflowRun run = repo.workflowRun(started.getRunId()).read();
+if (run.getStatus() != GHWorkflowStatus.COMPLETED) {
+    run.cancel();                                                             // returns before the run stops
+}
+long failed = repo.workflowRuns().list(q -> q.status(GHWorkflowRunQuery.Status.FAILURE)).readTotalCount();
+```
+
+- `dispatch` returns null on GitHub Enterprise servers that do not say which run they started.
+- `run.rerun()` starts a new attempt. `run.read()` gives the latest one, and `run.attempt(1).read()` an earlier one.
+- `readTotalCount()` sends one request. Only lists whose total GitHub sends have it.
+
 ## Equality
 
 Two objects are equal when they have the same address on the same server. A summary equals its full object, and an object equals
@@ -209,7 +272,8 @@ boolean same = before.equals(after);                                          //
 boolean unchanged = before.sameContent(after);
 ```
 
-After a rename, the old object and the new one are not equal.
+After a rename, the old object and the new one are not equal. `repo.latestRelease()` and `repo.workflow("ci.yml")` do not equal what
+`read()` returns for them, because GitHub sends the address with the id.
 
 `sameContent` compares everything the library reads. A new version of the library can read more fields.
 
@@ -261,6 +325,12 @@ still compiles and never runs. The same is true for `catch (FileNotFoundExceptio
 | `pr.refresh()` | `pr = pr.read()` |
 | `pr.getMergeable()` on a listed pull request | `pr.read().isMergeable()` |
 | `repo.getCommit(sha)`, `repo.queryCommits()...list()` | `repo.commit(sha).read()`, `repo.commits().list(...)` |
+| `repo.getFileContent("a", "main")` | `repo.file("a").at("main").read()` |
+| `repo.getDirectoryContent("src")` | `repo.directory("src").list()` |
+| `content.read()` | `file.getContent()`, or `file.readRaw(...)` |
+| `repo.getLatestRelease()` | `repo.latestRelease().readOptional()` |
+| `release.uploadAsset(name, stream, type)` | `release.assets().create(name, type, stream)` |
+| `run.downloadLogs(...)` | `run.logs().readRaw(...)` |
 | a call that returned `null` for a missing object | `readOptional()` |
 | `catch (IOException e)` | `catch (GHException e)` |
 | `catch (GHFileNotFoundException e)` | `catch (GHNotFoundException e)` |
