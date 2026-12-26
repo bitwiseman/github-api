@@ -432,6 +432,16 @@ public class V2ApiTest {
                         "DELETE " + path + " {\"branch\":\"main\",\"message\":\"Remove\",\"sha\":\"new\"}"));
     }
 
+    /** The author is optional, as in every verb with options. */
+    @Test
+    public void filesChangeWithoutOptions() {
+        answers.put("GET /repos/o/r/contents/a.txt", "{" + FILE + "}");
+        answers.put("PUT /repos/o/r/contents/src/a%20b.txt", CHANGE);
+        GHFileChange change = repository.file("a.txt").read().update("Fix", new byte[0]);
+        assertThat(change.getFile().getSha(), is("new"));
+        assertThat(requests.get(1), not(containsString("author")));
+    }
+
     /** GitHub encodes most characters in the addresses that it sends, but not brackets. */
     @Test
     public void filesWithSpecialCharacters() {

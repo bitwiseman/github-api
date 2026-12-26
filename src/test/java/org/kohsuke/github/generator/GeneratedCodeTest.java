@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.Test;
 import org.kohsuke.github.GHLabel;
+import org.kohsuke.github.GHSnapshot;
 import org.kohsuke.github.GitHub;
 import org.kohsuke.github.GitHubBuilder;
 import org.kohsuke.github.connector.GitHubConnectorRequest;
@@ -228,6 +229,11 @@ public class GeneratedCodeTest {
         return Mapping.parse(Files.readString(Path.of("src/generator/mapping.yaml")));
     }
 
+    /** Compares options the way that a caller's Mockito matcher does. */
+    private static Object matches(Object options, Object others) throws Exception {
+        return options.getClass().getMethod("matches", Consumer.class).invoke(options, others);
+    }
+
     private static OpenApi openApi() throws Exception {
         return new OpenApi(new ObjectMapper().readTree(Path.of("src/generator/openapi.json").toFile()));
     }
@@ -360,6 +366,12 @@ public class GeneratedCodeTest {
 
             Object full = read(type, entry.getValue(), json);
             Object empty = read(type, entry.getValue(), JsonNodeFactory.instance.objectNode());
+            if (full instanceof GHSnapshot snapshot) {
+                assertThat(type.getName(),
+                        snapshot.sameContent((GHSnapshot) read(type, entry.getValue(), json)),
+                        is(true));
+                assertThat(type.getName(), snapshot.sameContent((GHSnapshot) empty), is(false));
+            }
             for (Method getter : getters) {
                 List<String> sent = new ArrayList<>();
                 collect(expected.get(getter.getName()), sent);
@@ -392,6 +404,8 @@ public class GeneratedCodeTest {
                 Object options = type.getConstructor().newInstance();
                 boolean clear = method.getParameterCount() == 0;
                 set(options, method);
+                assertThat(method.toString(), matches(options, options), is(true));
+                assertThat(method.toString(), matches(options, type.getConstructor().newInstance()), is(false));
                 String text = options.toString();
                 String name = text.substring(text.indexOf('{') + 1, text.indexOf('='));
                 assertThat(method.toString(), values, hasKey(name));
