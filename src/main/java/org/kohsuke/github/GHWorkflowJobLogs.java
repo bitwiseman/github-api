@@ -19,7 +19,7 @@ public class GHWorkflowJobLogs extends GHReference {
      * @param <T>
      *            the type of the result
      * @param reader
-     *            reads the stream. It can throw an {@link IOException}.
+     *            reads the stream. It can throw an {@link java.io.IOException}.
      * @return the result of the function
      * @see <a href="https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run">GitHub's
      *      documentation</a>

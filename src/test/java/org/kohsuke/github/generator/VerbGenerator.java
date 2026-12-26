@@ -446,7 +446,7 @@ final class VerbGenerator {
                             + (spec.raw().accept() == null ? "null" : "\"" + spec.raw().accept() + "\"") + ", reader);",
                     spec.raw().doc() + " Sends one request, and closes the stream when the function returns.",
                     "@param <T>\n           the type of the result",
-                    param("reader", "reads the stream. It can throw an {@link IOException}."),
+                    param("reader", "reads the stream. It can throw an {@link java.io.IOException}."),
                     "@return the result of the function",
                     see(spec.raw().operation()));
         }

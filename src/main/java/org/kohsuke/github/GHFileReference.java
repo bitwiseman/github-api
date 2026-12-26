@@ -70,7 +70,7 @@ public class GHFileReference extends GHReference {
      * @param <T>
      *            the type of the result
      * @param reader
-     *            reads the stream. It can throw an {@link IOException}.
+     *            reads the stream. It can throw an {@link java.io.IOException}.
      * @return the result of the function
      * @see <a href="https://docs.github.com/rest/repos/contents#get-repository-content">GitHub's documentation</a>
      */

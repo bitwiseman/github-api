@@ -30,7 +30,7 @@ public class GHWorkflowRunLogs extends GHReference {
      * @param <T>
      *            the type of the result
      * @param reader
-     *            reads the stream. It can throw an {@link IOException}.
+     *            reads the stream. It can throw an {@link java.io.IOException}.
      * @return the result of the function
      * @see <a href="https://docs.github.com/rest/actions/workflow-runs#download-workflow-run-logs">GitHub's
      *      documentation</a>
